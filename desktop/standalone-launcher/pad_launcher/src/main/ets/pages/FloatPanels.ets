@@ -6,6 +6,7 @@
 
 import window from '@ohos.window';
 import media from '@ohos.multimedia.media';
+import audio from '@ohos.multimedia.audio';
 import abilityAccessCtrl from '@ohos.abilityAccessCtrl';
 import fs from '@ohos.file.fs';
 import pasteboard from '@ohos.pasteboard';
@@ -16,8 +17,12 @@ import {
   OverlayConfig,
   OverlayMessage,
   OverlayNote,
+  OverlayInsight,
+  OverlayWindowInfo,
   overlayMessageId
 } from '../services/OverlayService';
+import { TntAiCore } from '../services/TntAiCore';
+import { SA_SHADOW_PANEL_COLOR, SA_SHADOW_PANEL_R, SA_R_CARD, SA_R_ROW } from '../services/TntAesthetic';
 
 const PANEL_BG = '#4DFFFFFF';
 const GLASS_EDGE = '#66FFFFFF';
@@ -26,9 +31,25 @@ const MUTED = '#2A2D33';
 const FAINT = '#4A4E55';
 const LINE = '#14000000';
 const CHIP = '#0D000000';
-const BLUE = '#3157C8';
+const BLUE = '#5C89F2';
 const CAPSULE = '#7189DD';
-const ACCENT = '#C92A32';
+const ACCENT = '#D44D44';
+
+interface WsModule {
+  kind?: string;
+  title?: string;
+  value?: string;
+  unit?: string;
+  items?: string[];
+  columns?: string[];
+  rows?: string[][];
+}
+
+interface WsSpec {
+  title?: string;
+  subtitle?: string;
+  modules?: WsModule[];
+}
 
 function bump(key: string): void {
   const current = AppStorage.get<number>(key) ?? 0;
@@ -50,7 +71,7 @@ struct FloatPanels {
   @State backdropY: number = AppStorage.get<number>('ov_backdrop_y') ?? 20;
   @State draft: string = '';
   @State settingsOpen: boolean = false;
-  @State messages: OverlayMessage[] = [];
+  @StorageLink('ov_ai_messages') messages: OverlayMessage[] = [];
   @State notes: OverlayNote[] = [];
   @State aiBusy: boolean = false;
   @State aiError: string = '';
@@ -73,10 +94,19 @@ struct FloatPanels {
   @State capsuleCategory: number = 0;
   @State hoveredNoteId: number = -1;
   @State playingNoteId: number = -1;
+  @StorageLink('ov_desktop_scene') desktopScene: string = '';
+  @StorageLink('ov_desktop_scene_hint') sceneHint: string = '';
+  @StorageLink('ov_desktop_app') desktopApp: string = '';
+  @State wsOpen: boolean = false;
+  @State wsTitle: string = '';
+  @State wsSubtitle: string = '';
+  @State wsModules: WsModule[] = [];
 
   private ctx?: common.UIAbilityContext;
   private config: OverlayConfig = OverlayService.defaultConfig();
-  private recorder?: media.AudioRecorder;
+  private capturer?: audio.AudioCapturer;
+  private pcmChunks: ArrayBuffer[] = [];
+  private pcmBytes: number = 0;
   private notePlayer?: media.AudioPlayer;
   private recordPath: string = '';
   private timer: number = -1;
@@ -112,6 +142,19 @@ struct FloatPanels {
     this.stopNotePlayer();
   }
 
+  private sceneForTags(tags: string[]): string {
+    if (tags.indexOf('开发') >= 0) {
+      return 'code';
+    }
+    if (tags.indexOf('设计') >= 0 || tags.indexOf('素材') >= 0) {
+      return 'design';
+    }
+    if (tags.indexOf('会议') >= 0 || tags.indexOf('工作') >= 0) {
+      return 'write';
+    }
+    return '';
+  }
+
   private timerLabel(): string {
     const mm = Math.floor(this.seconds / 60);
     const ss = this.seconds % 60;
@@ -145,11 +188,14 @@ struct FloatPanels {
       clearInterval(this.timer);
       this.timer = -1;
     }
-    const recorder = this.recorder;
-    this.recorder = undefined;
-    if (recorder !== undefined) {
+    const capturer = this.capturer;
+    this.capturer = undefined;
+    this.pcmChunks = [];
+    this.pcmBytes = 0;
+    if (capturer !== undefined) {
       try {
-        recorder.release();
+        capturer.release().catch(() => {
+        });
       } catch (error) {
       }
     }
@@ -354,8 +400,8 @@ struct FloatPanels {
     .alignItems(HorizontalAlign.Start)
     .padding(12)
     .margin({ bottom: 8 })
-    .borderRadius(14)
-    .backgroundColor(message.role === 'user' ? '#0D3157C8' : '#B3FFFFFF')
+    .borderRadius(SA_R_ROW)
+    .backgroundColor(message.role === 'user' ? '#1A5C89F2' : '#B3FFFFFF')
     .border({ width: 1, color: LINE })
     .alignSelf(message.role === 'user' ? ItemAlign.End : ItemAlign.Start)
   }
@@ -378,7 +424,7 @@ struct FloatPanels {
         }
         .width('100%')
         .padding(14)
-        .borderRadius(14)
+        .borderRadius(SA_R_ROW)
         .backgroundColor(CHIP)
       }
 
@@ -401,6 +447,25 @@ struct FloatPanels {
           .width('100%')
           .margin({ bottom: 6 })
       }
+
+      if (this.sceneHint.length > 0 && this.desktopScene.length > 0) {
+        this.sceneHintCard()
+      }
+
+      Scroll() {
+        Row({ space: 6 }) {
+          if (this.sceneHint.length > 0 && this.desktopScene.length > 0) {
+            this.scenePresetChip()
+          }
+          this.presetChip('打开文件', '打开文件管理器')
+          this.presetChip('收进胶囊', '收进胶囊：整理今天的会议纪要')
+          this.presetChip('压缩图片', '把图片压缩')
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .margin({ bottom: 8 })
 
       Row({ space: 8 }) {
         TextInput({ placeholder: this.aiBusy ? 'AI 正在回复…' : '问点什么', text: this.draft })
@@ -449,6 +514,227 @@ struct FloatPanels {
     .padding({ left: 16, right: 16, top: 6, bottom: 14 })
   }
 
+private wsKindLabel(kind: string): string {
+    if (kind === 'metric') {
+      return '指标';
+    }
+    if (kind === 'list') {
+      return '列表';
+    }
+    if (kind === 'table') {
+      return '表格';
+    }
+    if (kind === 'clock') {
+      return '时钟';
+    }
+    return '文本';
+  }
+
+  private itemsOf(module: WsModule): string[] {
+    return module.items !== undefined ? module.items : [];
+  }
+
+  private columnsOf(module: WsModule): string[] {
+    return module.columns !== undefined ? module.columns : [];
+  }
+
+  private rowsOf(module: WsModule): string[][] {
+    return module.rows !== undefined ? module.rows : [];
+  }
+
+  private clockText(): string {
+    const now = new Date();
+    const hh = now.getHours();
+    const mm = now.getMinutes();
+    const ss = now.getSeconds();
+    const pad = (value: number): string => value < 10 ? `0${value}` : `${value}`;
+    return `${pad(hh)}:${pad(mm)}:${pad(ss)}`;
+  }
+
+  @Builder
+  private workspacePanel() {
+    Column() {
+      Row({ space: 10 }) {
+        Column({ space: 4 }) {
+          Text(this.wsTitle)
+            .fontSize(18)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(INK)
+          if (this.wsSubtitle.length > 0) {
+            Text(this.wsSubtitle)
+              .fontSize(11)
+              .fontColor(MUTED)
+              .maxLines(2)
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Text('×')
+          .fontSize(20)
+          .fontColor(INK)
+          .width(30)
+          .height(30)
+          .textAlign(TextAlign.Center)
+          .borderRadius(15)
+          .backgroundColor(CHIP)
+          .onClick(() => this.closeWorkspace())
+      }
+      .width('100%')
+      .padding({ bottom: 6 })
+
+      Scroll() {
+        Column({ space: 10 }) {
+          ForEach(this.wsModules, (module: WsModule, index: number) => {
+            this.wsCard(module, index)
+          }, (module: WsModule, index: number) => `ws-${index}-${module.title ?? ''}`)
+        }
+        .width('100%')
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .scrollBar(BarState.Auto)
+
+      Text('临时工作台 · 关闭即销毁')
+        .fontSize(9)
+        .fontColor(FAINT)
+        .margin({ top: 8 })
+        .width('100%')
+        .textAlign(TextAlign.End)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 18, right: 18, top: 14, bottom: 16 })
+  }
+
+  @Builder
+  private wsCard(module: WsModule, index: number) {
+    Column({ space: 8 }) {
+      Row() {
+        Text(module.title !== undefined ? module.title : '')
+          .fontSize(12)
+          .fontColor(MUTED)
+          .layoutWeight(1)
+        Text(this.wsKindLabel(module.kind !== undefined ? module.kind : 'text'))
+          .fontSize(9)
+          .fontColor(FAINT)
+      }
+      .width('100%')
+
+      if (module.kind === 'metric') {
+        Row({ space: 6 }) {
+          Text(module.value !== undefined ? module.value : '—')
+            .fontSize(28)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(INK)
+          if (module.unit !== undefined && module.unit.length > 0) {
+            Text(module.unit)
+              .fontSize(11)
+              .fontColor(MUTED)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Bottom)
+      } else if (module.kind === 'clock') {
+        Text(this.clockText())
+          .fontSize(28)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(INK)
+      } else if (module.kind === 'list') {
+        Column({ space: 6 }) {
+          ForEach(this.itemsOf(module), (item: string, itemIndex: number) => {
+            Row({ space: 6 }) {
+              Text('·')
+                .fontSize(11)
+                .fontColor(BLUE)
+              Text(item)
+                .fontSize(11)
+                .fontColor(MUTED)
+                .lineHeight(17)
+                .layoutWeight(1)
+            }
+            .width('100%')
+          }, (item: string, itemIndex: number) => `ws-item-${index}-${itemIndex}`)
+        }
+        .width('100%')
+      } else if (module.kind === 'table') {
+        Column({ space: 4 }) {
+          Row() {
+            ForEach(this.columnsOf(module), (column: string, columnIndex: number) => {
+              Text(column)
+                .fontSize(9)
+                .fontColor(FAINT)
+                .layoutWeight(1)
+            }, (column: string, columnIndex: number) => `ws-col-${index}-${columnIndex}`)
+          }
+          .width('100%')
+
+          ForEach(this.rowsOf(module), (row: string[], rowIndex: number) => {
+            Row() {
+              ForEach(row, (cell: string, cellIndex: number) => {
+                Text(cell)
+                  .fontSize(10)
+                  .fontColor(MUTED)
+                  .maxLines(2)
+                  .layoutWeight(1)
+              }, (cell: string, cellIndex: number) => `ws-cell-${index}-${rowIndex}-${cellIndex}`)
+            }
+            .width('100%')
+            .padding({ top: 4, bottom: 4 })
+          }, (row: string[], rowIndex: number) => `ws-row-${index}-${rowIndex}`)
+        }
+        .width('100%')
+      } else {
+        Text(module.value !== undefined ? module.value : '')
+          .fontSize(11)
+          .fontColor(MUTED)
+          .lineHeight(18)
+          .width('100%')
+      }
+    }
+    .width('100%')
+    .alignItems(HorizontalAlign.Start)
+    .padding(14)
+    .borderRadius(SA_R_ROW)
+    .backgroundColor('#B3FFFFFF')
+    .border({ width: 1, color: LINE })
+  }
+
+  private openWorkspace(json: string): void {
+    try {
+      const spec = JSON.parse(json) as WsSpec;
+      const modules = spec.modules !== undefined ? spec.modules : [];
+      if (modules.length === 0) {
+        return;
+      }
+      this.wsTitle = spec.title !== undefined && spec.title.length > 0 ? spec.title : '临时工作台';
+      this.wsSubtitle = spec.subtitle !== undefined ? spec.subtitle : '';
+      this.wsModules = modules;
+      this.wsOpen = true;
+      this.resizeWorkspace(true);
+    } catch (error) {
+    }
+  }
+
+  private closeWorkspace(): void {
+    this.wsOpen = false;
+    this.wsModules = [];
+    this.resizeWorkspace(false);
+  }
+
+  private async resizeWorkspace(open: boolean): Promise<void> {
+    try {
+      const win = await window.getLastWindow(getContext(this));
+      const width = open ? Math.min(980, this.backdropW - 64) : 400;
+      const height = open ? Math.min(820, this.backdropH - 64) : (this.backdropH - 96);
+      const x = open ? Math.max(24, this.backdropW - width - 24) : Math.max(12, this.backdropW - 416);
+      await win.resize(vp2px(width), vp2px(height));
+      await win.moveWindowTo(vp2px(x), vp2px(open ? 24 : 20));
+      this.backdropX = x;
+      this.backdropY = open ? 24 : 20;
+    } catch (error) {
+    }
+  }
+
   private saveSettings(): void {
     const context = this.ctx;
     if (context === undefined) {
@@ -481,22 +767,114 @@ struct FloatPanels {
     if (text.length === 0 || this.aiBusy) {
       return;
     }
+    // Cross-app commands run on the desktop side, not through the cloud API:
+    // hand the sentence to the launcher, which splits and executes it locally.
+    if (TntAiCore.parseCommand(text).length > 0) {
+      this.draft = '';
+      this.aiError = '';
+      AppStorage.setOrCreate<string>('ov_ai_payload', text);
+      bump('ov_ai_send_tick');
+      return;
+    }
     this.draft = '';
     this.aiError = '';
     const history = this.messages.slice();
     const userMessage: OverlayMessage = { id: overlayMessageId(), role: 'user', content: text };
     this.messages = this.messages.concat([userMessage]);
     this.aiBusy = true;
-    OverlayService.chat(this.config, history, text).then((result) => {
+    const windowInfo: OverlayWindowInfo = {
+      mainApp: this.desktopApp,
+      scene: this.desktopScene,
+      sceneHint: this.sceneHint,
+      capsuleNotes: this.notes.length,
+      latestCapsule: this.notes.length > 0 ? this.notes[0].text.slice(0, 160) : ''
+    };
+    OverlayService.chat(this.config, history, text, this.ctx, windowInfo).then((result) => {
       this.aiBusy = false;
       if (result.error.length > 0) {
         this.aiError = result.error;
       } else {
         const reply: OverlayMessage = { id: overlayMessageId(), role: 'assistant', content: result.reply };
         this.messages = this.messages.concat([reply]);
+        if (result.workspace !== undefined && result.workspace.length > 0) {
+          this.openWorkspace(result.workspace);
+        }
       }
       AppStorage.setOrCreate<OverlayMessage[]>('ov_ai_messages', this.messages.slice(-60));
     });
+  }
+
+  private sendPreset(text: string): void {
+    if (this.aiBusy) {
+      return;
+    }
+    if (TntAiCore.parseCommand(text).length > 0) {
+      this.aiError = '';
+      AppStorage.setOrCreate<string>('ov_ai_payload', text);
+      bump('ov_ai_send_tick');
+      return;
+    }
+    this.draft = text;
+    this.send();
+  }
+
+  private scenePreset(): string {
+    if (this.desktopScene === 'code') {
+      return '进入编码场景';
+    }
+    if (this.desktopScene === 'design') {
+      return '进入设计场景';
+    }
+    return '进入写作场景';
+  }
+
+  private sceneChipLabel(): string {
+    if (this.desktopScene === 'code') {
+      return '套用编码';
+    }
+    if (this.desktopScene === 'design') {
+      return '套用设计';
+    }
+    return '套用写作';
+  }
+
+  @Builder
+  private sceneHintCard() {
+    Text(this.sceneHint)
+      .fontSize(10.5)
+      .fontColor(MUTED)
+      .lineHeight(16)
+      .maxLines(2)
+      .width('100%')
+      .padding({ left: 12, right: 10, top: 8, bottom: 8 })
+      .margin({ bottom: 8 })
+      .borderRadius(12)
+      .backgroundColor('#66000000')
+      .border({ width: 1, color: LINE })
+  }
+
+  @Builder
+  private scenePresetChip() {
+    Text(this.sceneChipLabel())
+      .fontSize(10)
+      .fontColor(MUTED)
+      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+      .borderRadius(9)
+      .backgroundColor('#CCFFFFFF')
+      .border({ width: 1, color: LINE })
+      .onClick(() => this.sendPreset(this.scenePreset()))
+  }
+
+  @Builder
+  private presetChip(label: string, command: string) {
+    Text(label)
+      .fontSize(10)
+      .fontColor(MUTED)
+      .padding({ left: 9, right: 9, top: 5, bottom: 5 })
+      .borderRadius(9)
+      .backgroundColor('#CCFFFFFF')
+      .border({ width: 1, color: LINE })
+      .onClick(() => this.sendPreset(command))
   }
 
   private toggleVoiceInput(): void {
@@ -526,16 +904,28 @@ struct FloatPanels {
         this.micError = '麦克风权限未开启，请在系统设置中允许桌面使用麦克风';
         return;
       }
-      const path = `${context.filesDir}/${purpose === 'capsule' ? 'flash_capsule' : 'flash_voice'}_${Date.now()}.m4a`;
-      const recorder = media.createAudioRecorder();
-      recorder.prepare({
-        uri: `file://${path}`,
-        audioEncoderMime: media.CodecMimeType.AUDIO_AAC,
-        fileFormat: media.ContainerFormatType.CFT_MPEG_4A
+      this.pcmChunks = [];
+      this.pcmBytes = 0;
+      this.recordPath = `${context.filesDir}/${purpose === 'capsule' ? 'flash_capsule' : 'flash_voice'}_${Date.now()}.wav`;
+      const options: audio.AudioCapturerOptions = {
+        streamInfo: {
+          samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_16000,
+          channels: audio.AudioChannel.CHANNEL_1,
+          sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE,
+          encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW
+        },
+        capturerInfo: {
+          source: audio.SourceType.SOURCE_TYPE_MIC,
+          capturerFlags: 0
+        }
+      };
+      const capturer = await audio.createAudioCapturer(options);
+      capturer.on('readData', (buffer: ArrayBuffer) => {
+        if (this.recording) {
+          this.pcmChunks.push(buffer.slice(0));
+          this.pcmBytes += buffer.byteLength;
+        }
       });
-      recorder.start();
-      this.recorder = recorder;
-      this.recordPath = path;
       this.purpose = purpose;
       this.recording = true;
       this.seconds = 0;
@@ -546,56 +936,90 @@ struct FloatPanels {
       }
       this.timer = setInterval(() => {
         this.seconds += 1;
-        if (this.seconds >= 120) {
+        if (this.seconds >= 60) {
           this.stopRecording();
         }
       }, 1000);
+      await capturer.start();
+      this.capturer = capturer;
     } catch (error) {
       this.recording = false;
       this.micError = `无法开始录音：${(error as BusinessError).message || '未知错误'}`;
-      const recorder = this.recorder;
-      this.recorder = undefined;
-      if (recorder !== undefined) {
-        try {
-          recorder.release();
-        } catch (releaseError) {
-        }
-      }
+      this.pcmChunks = [];
+      this.pcmBytes = 0;
       this.removeFile(this.recordPath);
       this.recordPath = '';
     }
   }
 
-  private stopRecording(): void {
+  private writeAscii(view: DataView, offset: number, text: string): void {
+    for (let index = 0; index < text.length; index++) {
+      view.setUint8(offset + index, text.charCodeAt(index));
+    }
+  }
+
+  private writeWav(path: string): void {
+    const total = this.pcmBytes;
+    const header = new ArrayBuffer(44);
+    const view = new DataView(header);
+    this.writeAscii(view, 0, 'RIFF');
+    view.setUint32(4, total + 36, true);
+    this.writeAscii(view, 8, 'WAVE');
+    this.writeAscii(view, 12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, 16000, true);
+    view.setUint32(28, 32000, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    this.writeAscii(view, 36, 'data');
+    view.setUint32(40, total, true);
+    const file = fs.openSync(path, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+    try {
+      fs.writeSync(file.fd, header);
+      for (const chunk of this.pcmChunks) {
+        fs.writeSync(file.fd, chunk);
+      }
+    } finally {
+      fs.closeSync(file);
+    }
+  }
+
+  private async stopRecording(): Promise<void> {
     if (this.timer >= 0) {
       clearInterval(this.timer);
       this.timer = -1;
     }
-    const recorder = this.recorder;
+    const capturer = this.capturer;
     const path = this.recordPath;
     const purpose = this.purpose;
     const seconds = this.seconds;
-    this.recorder = undefined;
-    this.recordPath = '';
+    this.capturer = undefined;
     this.recording = false;
-    if (recorder === undefined || path.length === 0) {
+    this.recordPath = '';
+    if (capturer === undefined || path.length === 0) {
+      this.pcmChunks = [];
+      this.pcmBytes = 0;
       return;
     }
     try {
-      recorder.stop();
+      await capturer.stop();
     } catch (error) {
-      this.micError = `录音结束失败：${(error as BusinessError).message || '未知错误'}`;
+    }
+    try {
+      await capturer.release();
+    } catch (error) {
+    }
+    try {
+      this.writeWav(path);
+    } catch (error) {
+      this.micError = `保存录音失败：${(error as BusinessError).message || '未知错误'}`;
       this.removeFile(path);
-      try {
-        recorder.release();
-      } catch (releaseError) {
-      }
       return;
     }
-    try {
-      recorder.release();
-    } catch (error) {
-    }
+    this.pcmChunks = [];
+    this.pcmBytes = 0;
     this.transcribing = true;
     this.finishTranscription(path, purpose, seconds);
   }
@@ -607,13 +1031,14 @@ struct FloatPanels {
       return;
     }
     const hasService = this.config.transcribeBase.trim().length > 0 || this.config.baseUrl.trim().length > 0;
+    const hasLocal = OverlayService.localAsrReady();
     let text = '';
     let reason = '';
-    if (!hasService) {
+    if (!hasService && !hasLocal) {
       reason = '未配置语音转写服务，录音已存入胶囊；在设置里填写本地转写服务或 API 后可自动转写';
     } else {
       try {
-        text = await OverlayService.transcribe(this.config, path);
+        text = await OverlayService.transcribe(this.config, path, context);
       } catch (error) {
         reason = `语音转写失败（${(error as BusinessError).message || '网络错误'}）`;
       }
@@ -621,7 +1046,17 @@ struct FloatPanels {
     this.transcribing = false;
     if (text.length > 0) {
       this.transcript = text;
-      OverlayService.addNoteWithAudio(context, text, path, this.capsuleCategory);
+      const category = this.capsuleCategory === 0 ? TntAiCore.classify(text) : this.capsuleCategory;
+      const insight = TntAiCore.insight(text);
+      const ai: OverlayInsight = {
+        tags: insight.tags,
+        title: insight.title,
+        brief: insight.brief,
+        polished: insight.polished,
+        todos: insight.todos,
+        scene: this.sceneForTags(insight.tags)
+      };
+      OverlayService.addNoteWithAudio(context, text, path, category, ai);
       this.recordPath = path;
       this.seconds = 0;
       this.notes = OverlayService.loadNotes(context);
@@ -720,15 +1155,14 @@ struct FloatPanels {
         clearInterval(this.timer);
         this.timer = -1;
       }
-      const recorder = this.recorder;
-      this.recorder = undefined;
+      const capturer = this.capturer;
+      this.capturer = undefined;
       this.recording = false;
-      if (recorder !== undefined) {
-        try {
-          recorder.stop();
-          recorder.release();
-        } catch (error) {
-        }
+      this.pcmChunks = [];
+      this.pcmBytes = 0;
+      if (capturer !== undefined) {
+        capturer.stop().then(() => capturer.release()).catch(() => {
+        });
       }
     }
     this.removeFile(this.recordPath);
@@ -1028,6 +1462,28 @@ struct FloatPanels {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
         .margin({ top: 0 })
+      if ((note.tags ?? []).length > 0 || (note.todos ?? []).length > 0) {
+        Row({ space: 6 }) {
+          ForEach((note.tags ?? []).slice(0, 3), (tag: string) => {
+            Text(`#${tag}`)
+              .fontSize(9)
+              .fontColor('#D9E4FF')
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(7)
+              .backgroundColor('#24FFFFFF')
+          }, (tag: string) => `nt-${note.id}-${tag}`)
+          if ((note.todos ?? []).length > 0) {
+            Text(`待办 ${(note.todos ?? []).length}`)
+              .fontSize(9)
+              .fontColor('#FFE6B3')
+              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+              .borderRadius(7)
+              .backgroundColor('#2EFFFFFF')
+          }
+        }
+        .width('100%')
+        .margin({ top: 6 })
+      }
       Row() {
         Row() {
           ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17], (bar: number) => {
@@ -1115,7 +1571,7 @@ struct FloatPanels {
     .width('100%')
     .padding({ left: 16, right: 16, top: 14, bottom: 10 })
     .margin({ bottom: 10 })
-    .borderRadius(24)
+    .borderRadius(SA_R_ROW)
     .backgroundColor(this.cardFill(note.category, note.done))
     .backdropBlur(14)
     .border({ width: 1, color: '#40FFFFFF' })
@@ -1130,12 +1586,6 @@ struct FloatPanels {
   private capsulePanel() {
     Column() {
       this.header('闪念胶囊', 'ov_cap_close_tick')
-
-      Column() {
-        this.capsuleDotsRow(this.capsuleCategory, 16, true)
-      }
-      .margin({ top: 2, bottom: -6 })
-      .zIndex(2)
 
       Column() {
         Blank()
@@ -1289,7 +1739,9 @@ struct FloatPanels {
         .position({ x: -this.backdropX, y: -this.backdropY })
         .hitTestBehavior(HitTestMode.None)
       Column() {
-        if (this.mode === 'capsule') {
+        if (this.wsOpen) {
+          this.workspacePanel()
+        } else if (this.mode === 'capsule') {
           this.capsulePanel()
         } else if (this.settingsOpen) {
           this.settingsPanel()
@@ -1300,9 +1752,9 @@ struct FloatPanels {
       .width('100%')
       .height('100%')
       .backgroundColor(PANEL_BG)
-      .borderRadius({ topLeft: 22, bottomLeft: 22, topRight: 22, bottomRight: 22 })
+      .borderRadius({ topLeft: SA_R_CARD, bottomLeft: SA_R_CARD, topRight: SA_R_CARD, bottomRight: SA_R_CARD })
       .border({ width: 1, color: GLASS_EDGE })
-      .shadow({ radius: 26, color: '#59000000', offsetX: 0, offsetY: 6 })
+      .shadow({ radius: SA_SHADOW_PANEL_R, color: SA_SHADOW_PANEL_COLOR, offsetX: 0, offsetY: 6 })
     }
     .width('100%')
     .height('100%')

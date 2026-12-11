@@ -83,6 +83,26 @@
       },
       {
         "name": "ohos.permission.GET_RUNNING_INFO"
+      },
+      {
+        "name": "ohos.permission.REBOOT",
+        "reason": "$string:power_reason",
+        "usedScene": {
+          "abilities": [
+            "DesktopAbility"
+          ],
+          "when": "inuse"
+        }
+      },
+      {
+        "name": "ohos.permission.SHUTDOWN",
+        "reason": "$string:power_reason",
+        "usedScene": {
+          "abilities": [
+            "DesktopAbility"
+          ],
+          "when": "inuse"
+        }
       }
     ]
   }

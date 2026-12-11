@@ -17,3 +17,10 @@ promo/audio/*.mp3
 promo/videos/
 promo/out/
 promo/diag/
+
+# local scratch and large media
+/C:/
+docs/evidence/
+promo/refs/
+promo/rev3/
+*.log

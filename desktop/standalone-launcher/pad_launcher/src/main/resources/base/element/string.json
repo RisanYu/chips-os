@@ -9,6 +9,10 @@
       "value": "Revolution III Desktop"
     },
     {
+      "name": "power_reason",
+      "value": "用于在电源菜单中重启和关闭设备"
+    },
+    {
       "name": "dock_all_app_entry",
       "value": "全部应用"
     },

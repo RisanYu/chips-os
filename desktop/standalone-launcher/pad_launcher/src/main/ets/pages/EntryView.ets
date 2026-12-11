@@ -21,13 +21,16 @@ import window from '@ohos.window';
 import common from '@ohos.app.ability.common';
 import wallpaper from '@ohos.wallpaper';
 import image from '@ohos.multimedia.image';
+
 import systemParameter from '@ohos.systemparameter';
 import systemDateTime from '@ohos.systemDateTime';
 import statvfs from '@ohos.file.statvfs';
 import process from '@ohos.process';
+import power from '@ohos.power';
 import appManager from '@ohos.app.ability.appManager';
 import deviceInfo from '@ohos.deviceInfo';
 import bundleManager from '@ohos.bundle.bundleManager';
+import { TntAiCore, CapsuleInsight, CommandStep } from '../services/TntAiCore';
 import installer from '@ohos.bundle.installer';
 import { Permissions } from '@ohos.abilityAccessCtrl';
 import { AppDescriptor, DesktopServices, FloatingWindowBounds } from "../services/DesktopServices";
@@ -39,6 +42,27 @@ import {
   WorkspaceContext,
   WorkspaceContextService
 } from '../services/WorkspaceContextService';
+import {
+  SA_BLUE,
+  SA_BLUE_LINK,
+  SA_CARD,
+  SA_INK_SUB,
+  SA_RIPPLE,
+  SA_R_CARD,
+  SA_R_CHIP,
+  SA_R_ROW,
+  SA_SHADOW_CARD_COLOR,
+  SA_SHADOW_CARD_R,
+  SA_SHADOW_ICON_R,
+  SA_SHADOW_ICON_R_HOVER,
+  SA_SHADOW_ICON_COLOR,
+  SA_SHADOW_ICON_COLOR_HOVER,
+  SA_SHADOW_PANEL_COLOR,
+  SA_SHADOW_PANEL_R,
+  SA_TEXT_BODY,
+  SA_TEXT_CAPTION,
+  SA_TEXT_TINY
+} from '../services/TntAesthetic';
 
 type DesktopTab = 'workspace' | 'apps' | 'tasks';
 
@@ -85,8 +109,9 @@ function r3Pop(): TransitionEffect {
 }
 
 const DEFAULT_WALLPAPER: string = 'tnt-desktop-wallpaper.jpg';
+const DYNAMIC_WALLPAPERS: string[] = ['wp-33.jpg', 'wp-34.jpg', 'wp-43.jpg', 'wp-35.jpg'];
+const DYNAMIC_SLOTS_FILE: string = 'duo_dynamic_slots.json';
 const GLASS_BG: string = '#4DFFFFFF';
-const DOCK_BG: string = '#3BFFFFFF';
 const CONTROL_TILES: string[][] = [
   ['airplane', '飞行模式'],
   ['net', '无线 TNT'],
@@ -114,6 +139,24 @@ interface DesktopApp {
   name: string;
   system: boolean;
   iconId: number;
+}
+
+interface StoreIndexEntry {
+  id: string;
+  name: string;
+  bundle: string;
+  category: string;
+  icon: string;
+  summary: string;
+  kind: string;
+  state: string;
+}
+
+interface StoreIndexFile {
+  source: string;
+  version: number;
+  featured: string[];
+  apps: StoreIndexEntry[];
 }
 
 interface DesktopTask {
@@ -148,6 +191,12 @@ interface QuickNote {
   important?: boolean;
   category?: number;
   audio?: string;
+  tags?: string[];
+  aiTitle?: string;
+  aiBrief?: string;
+  polished?: string;
+  todos?: string[];
+  scene?: string;
 }
 
 interface OverlayNote {
@@ -319,10 +368,43 @@ interface AiChoice {
 
 interface AiDelta {
   content?: string;
+  tool_calls?: AiToolCall[];
 }
 
 interface AiMessagePayload {
   content?: string;
+  tool_calls?: AiToolCall[];
+}
+
+interface AiToolCall {
+  index?: number;
+  id?: string;
+  type?: string;
+  function?: AiToolCallFunction;
+}
+
+interface AiToolCallFunction {
+  name?: string;
+  arguments?: string;
+}
+
+interface AiToolCallRequest {
+  id: string;
+  name: string;
+  arguments: string;
+}
+
+interface AiToolArguments {
+  command?: string;
+  path?: string;
+  content?: string;
+  append?: boolean;
+}
+
+interface AiToolResult {
+  ok: boolean;
+  content: string;
+  display: string;
 }
 
 interface AiStreamChunk {
@@ -358,6 +440,25 @@ interface StoredTask {
 interface AiWireMessage {
   role: string;
   content: string;
+  tool_calls?: AiToolCall[];
+  tool_call_id?: string;
+}
+
+const AI_TOOLS_JSON = '[{"type":"function","function":{"name":"execute_cmd","description":"在 Revolution III 系统上执行一条命令，返回命令、退出码、stdout 与 stderr，便于查看真实系统状态。工作区权限模式只允许只读命令（ls / cat / pwd / uname / date / ps / df / free / head / tail / grep / find 等）和桌面指令（open / close / note / scene），禁止串联、重定向与写入；完全访问模式可执行任意命令。超时 15 秒。","parameters":{"type":"object","properties":{"command":{"type":"string","description":"要执行的完整命令，例如 uname -a 或 ls /data"}},"required":["command"]}}},{"type":"function","function":{"name":"read_window","description":"读取当前 TNT 桌面窗口状态：主窗口应用、场景布局、一步面板、闪念胶囊数量与最新一条内容、窗口位置、系统版本。无参数。","parameters":{"type":"object","properties":{}}}},{"type":"function","function":{"name":"write_file","description":"把文本写入工作区文件，相对路径基于工作区根目录解析。工作区权限模式下只允许写工作区内路径；完全访问模式可写任意路径。返回最终绝对路径与字节数。","parameters":{"type":"object","properties":{"path":{"type":"string","description":"目标文件路径，例如 notes/demo.md"},"content":{"type":"string","description":"写入的文本内容"},"append":{"type":"boolean","description":"为 true 时追加到文件末尾，否则覆盖"}},"required":["path","content"]}}}]';
+
+const AI_TOOL_ROUND_LIMIT = 5;
+
+interface AiWindowSnapshot {
+  mainApp: string;
+  scene: string;
+  sceneHint: string;
+  oneStepOpen: boolean;
+  aiPanelOpen: boolean;
+  capsuleNotes: number;
+  latestCapsule: string;
+  windowX: number;
+  windowY: number;
+  system: string;
 }
 
 const CTO_SYSTEM_PROMPT = [
@@ -365,6 +466,7 @@ const CTO_SYSTEM_PROMPT = [
   '先判断问题所属层级：产品目标、系统架构、性能、兼容性、安全、交互或工程交付。',
   '用简洁中文回答，先给结论，再列关键难点、风险与取舍；不要编造已经完成的工作或验证结果。',
   '当用户要求实施或修复时，必须给出“下一步执行代码”：优先提供可直接落地的代码、命令或补丁，并说明验证方法。',
+  '你可以调用系统工具：execute_cmd 执行命令、read_window 读取桌面窗口状态、write_file 写入工作区文件。需要真实系统信息（版本、文件、窗口）时先调用工具取得结果再回答，不得凭空猜测。',
   '尊重当前权限模式与工作区边界；涉及密钥、凭据、隐私或破坏性操作时，先说明影响并要求明确确认。',
   '不确定时明确写出假设，不要用泛泛建议代替可执行步骤。'
 ].join('\n');
@@ -581,6 +683,68 @@ const MU_ACCENT = '#CA4549';
 const WX_INK = '#9A000000';
 const WX_SUB = '#66000000';
 const WX_HI = '#E65C53';
+
+interface WxCity {
+  id: number;
+  name: string;
+  lat: number;
+  lon: number;
+}
+
+const WX_CITIES: WxCity[] = [
+  { id: 0, name: '北京', lat: 39.9042, lon: 116.4074 },
+  { id: 1, name: '上海', lat: 31.2304, lon: 121.4737 },
+  { id: 2, name: '广州', lat: 23.1291, lon: 113.2644 },
+  { id: 3, name: '深圳', lat: 22.5431, lon: 114.0579 },
+  { id: 4, name: '杭州', lat: 30.2741, lon: 120.1551 },
+  { id: 5, name: '成都', lat: 30.5728, lon: 104.0668 },
+  { id: 6, name: '武汉', lat: 30.5928, lon: 114.3055 },
+  { id: 7, name: '西安', lat: 34.3416, lon: 108.9398 },
+  { id: 8, name: '南京', lat: 32.0603, lon: 118.7969 },
+  { id: 9, name: '重庆', lat: 29.563, lon: 106.5516 }
+];
+
+interface WxApiCurrent {
+  time: string;
+  temperature_2m: number;
+  apparent_temperature: number;
+  relative_humidity_2m: number;
+  weather_code: number;
+  wind_speed_10m: number;
+}
+
+interface WxApiHourly {
+  time: string[];
+  temperature_2m: number[];
+  weather_code: number[];
+}
+
+interface WxApiDaily {
+  time: string[];
+  weather_code: number[];
+  temperature_2m_max: number[];
+  temperature_2m_min: number[];
+}
+
+interface WxApi {
+  current: WxApiCurrent;
+  hourly: WxApiHourly;
+  daily: WxApiDaily;
+}
+
+interface WxHourRow {
+  label: string;
+  temp: string;
+  code: number;
+}
+
+interface WxDayRow {
+  label: string;
+  condition: string;
+  high: string;
+  low: string;
+  code: number;
+}
 const TOUCH_PAD_SOURCE = 2;
 const LINE = '#16FFFFFF';
 
@@ -599,11 +763,23 @@ const TNT_ICON_SHADOW = 54;
 const TNT_ICON_OFFSET_Y = 6;
 const TNT_FONT = 12;
 const TNT_DOCK_COUNT = 12;
+const DEFAULT_DOCK_HIDE = [
+  'calculator', 'clock', 'recorder', 'messages', 'mail',
+  'video', 'weather', 'calendar'
+];
+const DEFAULT_DOCK_HIDE_BUNDLES = [
+  'com.ohos.settings', 'com.ohos.smartperf', 'com.revolution.recorder',
+  'com.ohos.filepicker', 'com.ohos.UserFile.ExternalFileManager',
+  'com.revolution.filemanager'
+];
 const TNT_DOCK_W = 60;
 const TNT_DOCK_CELL_H = 64;
 const TNT_FONT_FAMILY = 'SmartisanSans';
 const NOTE_STATE_FILE = 'duo_flash_capsules.json';
 const CONTROL_STATE_FILE = 'duo_control_state.json';
+const DOCK_STATE_FILE = 'duo_dock_keys.json';
+const DOCK_DEFAULTS_FILE = 'duo_dock_defaults.txt';
+const DOCK_DEFAULTS_VERSION = '6';
 
 @Entry
 @Component
@@ -641,10 +817,30 @@ struct EntryView {
   };
   @State pins: string[] = [];
   @State tasks: DesktopTask[] = [];
+  @State runningKeys: string[] = [];
+  @State smHostKey: string = '';
+  private missionApiDown: boolean = false;
+  private launchedKeys: string[] = [];
+  private launchedUntil: Record<string, number> = {};
   @State tab: DesktopTab = 'workspace';
   @State query: string = '';
   @State drawerBoard: number = 0;
   @State overviewOpen: boolean = false;
+  @State powerOpen: boolean = false;
+  @State wxCityIndex: number = 0;
+  @State wxLoading: boolean = false;
+  @State wxError: string = '';
+  @State wxTemp: string = '--';
+  @State wxConditionText: string = '';
+  @State wxCode: number = -1;
+  @State wxHiLo: string = '';
+  @State wxDetail: string = '';
+  @State wxWind: string = '';
+  @State wxUpdated: string = '';
+  @State wxHours: WxHourRow[] = [];
+  @State wxDays: WxDayRow[] = [];
+  private wxStamp: number = 0;
+  private wxLoadedAt: number = 0;
   @State overviewShots: OverviewShot[] = [];
   @State overviewLoading: boolean = false;
   @State selected: DesktopApp | undefined = undefined;
@@ -707,11 +903,21 @@ struct EntryView {
   @State wallpaperIndex: number = AppStorage.get<number>('duo_wallpaper_index') ?? 0;
   @State wallpaper: string = DEFAULT_WALLPAPER;
   @State wallpaperOpen: boolean = false;
+  @State wallpaperPrev: string = '';
+  @State wallpaperBlend: number = 1;
+  @State dockKeys: string[] = AppStorage.get<string[]>('duo_dock_keys') ?? [];
+  private lastWallpaperBucket: number = -1;
+  @State wallpaperDynamic: boolean = AppStorage.get<boolean>('duo_wallpaper_dynamic') ?? true;
+  @State wallpaperSyncState: string = '';
+  @State dynamicSlots: string[] = (AppStorage.get<string[]>('duo_dynamic_slots') ?? DYNAMIC_WALLPAPERS).slice();
+  @State dynamicSlotEdit: number = -1;
   @State controlOpen: boolean = false;
   @State oneStepOpen: boolean = false;
   @State dockMenuOpen: boolean = false;
   @State dockMenuX: number = 0;
   @State dockMenuY: number = 0;
+  @State recentsOpen: boolean = false;
+  @State trashOpen: boolean = false;
   @State sysOpen: boolean = false;
   @State sysTab: 'task' | 'disk' | 'device' = 'task';
   @State sysTaskTab: 'process' | 'performance' = 'process';
@@ -730,28 +936,59 @@ struct EntryView {
   @State sysWinY: number = 0;
   @State smHover: boolean = false;
   @State smDragging: boolean = false;
+  @State smResizing: boolean = false;
   @State smWinX: number = 0;
   @State smWinY: number = 0;
   @State dockHoverKey: string = '';
   @State tileHoverKey: string = '';
   @State tilePressKey: string = '';
   @State cardHoverIndex: number = -1;
+  @State stageRailOpen: boolean = false;
+  @State stageShots: OverviewShot[] = [];
+  @State stageLoading: boolean = false;
+  @State snapZone: number = 0;
+  @State cornerHot: boolean = false;
+  @State stageHandleHot: boolean = false;
+  private stageRequestId: number = 0;
+  private stageTimer: number = -1;
+  private cornerTimer: number = -1;
+  private overviewOpenedAt: number = 0;
+  private cornerReleaseGuard: boolean = false;
   private sysDragX0: number = 0;
   private sysDragY0: number = 0;
-  private smDragX0: number = 0;
-  private smDragY0: number = 0;
-  @State smApp: string = 'none';
+  private smTouchMode: number = 0;
+  private smTouchSX: number = 0;
+  private smTouchSY: number = 0;
+  private smTouchWinX0: number = 0;
+  private smTouchWinY0: number = 0;
+  private smTouchW0: number = 0;
+  private smTouchH0: number = 0;
+  private lastSmApp: string = 'none';
+  private lastCompressed: string[] = [];
+  @State @Watch('onSmAppChanged') smApp: string = 'none';
+  @State sceneSplit: string = '';
   @State smPage: string = 'root';
   @State smPhoneTab: string = 'dial';
   @State smDialNum: string = '';
   @State smStoreTab: string = 'recommend';
+  @State storeIndex: StoreIndexEntry[] = [];
+  @State storeFeaturedIds: string[] = [];
+  @State storeIndexSource: string = '';
+  @State storeQuery: string = '';
+  @State storeSearchOpen: boolean = false;
+  @State storeCategory: string = '全部';
   @State smMax: boolean = false;
+  @State smWinW: number = 0;
+  @State smWinH: number = 0;
   @State fmEntries: DesktopFileEntry[] = [];
   @State fmSelected: string = 'root';
   @State fmLoaded: boolean = false;
   @State fmNote: string = '';
   @State fmQuery: string = '';
   @State fmView: string = 'grid';
+  @State fmAiOpen: boolean = false;
+  @State fmAiBusy: string = '';
+  @State fmAiLog: string = '';
   @State galTab: string = 'photos';
   @State hsDiscoveryOn: boolean = false;
   @State hsCode: string = '';
@@ -881,6 +1118,11 @@ struct EntryView {
   private batteryTick: number = 0;
   private aiRequest?: http.HttpRequest;
   private aiRequestId: number = 0;
+  private aiToolsDisabled: boolean = false;
+  private readonly aiToolSafeCommands: string[] = [
+    'ls', 'cat', 'pwd', 'uname', 'date', 'df', 'free', 'ps', 'id', 'echo',
+    'head', 'tail', 'grep', 'find', 'stat', 'du', 'uptime', 'wc', 'which', 'file'
+  ];
   private audioRecorder?: media.AudioRecorder;
   private audioPlayer?: media.AudioPlayer;
   private notePlayer?: media.AudioPlayer;
@@ -908,6 +1150,8 @@ struct EntryView {
   private crossDeviceListener?: (snapshot: CrossDeviceSnapshot) => void;
   private missionRequestId: number = 0;
   private overviewRequestId: number = 0;
+  private missionListenerId: number = -1;
+  private runningPollTimer: number = -1;
   private phoneWindowSeq: number = 0;
   private talkTimer: number = -1;
   private talkActive: boolean = false;
@@ -918,18 +1162,50 @@ struct EntryView {
     return this.screenWidth < 1000;
   }
 
-  smWindowWidth(): string {
+  private smBaseWidth(): number {
     if (this.smApp === 'files' && !this.compact()) {
-      return `${this.px(900)}`;
+      return this.px(900);
     }
-    return this.smMax ? '96%' : (this.compact() ? '92%' : `${this.px(432)}`);
+    return this.px(432);
+  }
+
+  private smBaseHeight(): number {
+    if (this.smApp === 'files' && !this.compact()) {
+      return this.px(620);
+    }
+    return this.px(790);
+  }
+
+  private smWidth(): number {
+    const maxW = Math.max(this.px(240), this.screenWidth - this.px(20));
+    let base = this.smWinW > 0 ? this.smWinW : this.smBaseWidth();
+    if (this.smWinW <= 0 && this.compact()) {
+      base = this.screenWidth * 0.92;
+    }
+    return Math.round(Math.max(this.px(240), Math.min(base, maxW)));
+  }
+
+  private smHeight(): number {
+    const maxH = Math.max(this.px(280), this.screenHeight - this.dockReserve() - this.px(20));
+    let base = this.smWinH > 0 ? this.smWinH : this.smBaseHeight();
+    if (this.smWinH <= 0 && this.compact()) {
+      base = this.screenHeight * 0.88;
+    }
+    return Math.round(Math.max(this.px(280), Math.min(base, maxH)));
+  }
+
+  smWindowWidth(): string {
+    if (this.smMax) {
+      return '96%';
+    }
+    return `${this.smWidth()}`;
   }
 
   smWindowHeight(): string {
-    if (this.smApp === 'files' && !this.compact()) {
-      return `${this.px(620)}`;
+    if (this.smMax) {
+      return `${this.smMaxHeight()}`;
     }
-    return this.smMax ? '94%' : (this.compact() ? '88%' : `${this.px(790)}`);
+    return `${this.smHeight()}`;
   }
 
   ui(): number {
@@ -1032,13 +1308,20 @@ struct EntryView {
 
   aboutToAppear(): void {
     this.destroyed = false;
+    PersistentStorage.persistProp<boolean>('duo_wallpaper_dynamic', true);
+    PersistentStorage.persistProp<number>('duo_wallpaper_index', 0);
+    this.wallpaperDynamic = AppStorage.get<boolean>('duo_wallpaper_dynamic') ?? true;
+    this.wallpaperIndex = AppStorage.get<number>('duo_wallpaper_index') ?? 0;
     try {
       font.registerFont({ familyName: TNT_FONT_FAMILY, familySrc: $rawfile('SmartisanSans-Regular.otf') });
     } catch (err) {
     }
     this.wallpaperIndex = Math.max(0, Math.min(this.wallpapers.length - 1, this.wallpaperIndex));
     this.wallpaper = this.wallpapers[this.wallpaperIndex];
-    this.syncSystemWallpaper(this.wallpaper);
+    if (!this.wallpaperDynamic) {
+      this.syncSystemWallpaper(this.wallpaper);
+    }
+    this.loadDynamicSlots();
     this.updateClock();
     this.timer = setInterval(() => this.updateClock(), 1000);
     const savedPins = AppStorage.get<string[]>('duo_desktop_pins');
@@ -1069,11 +1352,14 @@ struct EntryView {
     this.applyHabitFallback();
     this.applyWindowHabit();
     this.loadWallpaperStore();
+    this.loadDockKeys();
     this.loadControlStore();
     this.refreshBattery();
     this.loadNoteStore();
     this.loadAiConfig();
     this.loadApps();
+    this.loadStoreIndex();
+    this.watchMissions();
     setTimeout(() => {
       if (!this.destroyed) {
         try {
@@ -1081,6 +1367,7 @@ struct EntryView {
           this.buildSearchIndex();
         } catch (error) {
         }
+        void this.refreshRunningKeys();
       }
     }, 1200);
     this.crossDeviceListener = (snapshot: CrossDeviceSnapshot) => this.onCrossDeviceChange(snapshot);
@@ -1091,9 +1378,20 @@ struct EntryView {
 
   aboutToDisappear(): void {
     this.destroyed = true;
+    this.unwatchMissions();
     this.releaseNotePlayer();
     this.overviewRequestId++;
     this.releaseOverviewShots();
+    this.stageRequestId++;
+    this.releaseStageShots();
+    if (this.stageTimer >= 0) {
+      clearTimeout(this.stageTimer);
+      this.stageTimer = -1;
+    }
+    if (this.cornerTimer >= 0) {
+      clearTimeout(this.cornerTimer);
+      this.cornerTimer = -1;
+    }
     if (this.timer >= 0) {
       clearInterval(this.timer);
       this.timer = -1;
@@ -1161,6 +1459,7 @@ struct EntryView {
     if (this.batteryTick === 0) {
       this.refreshBattery();
     }
+    this.tickDynamicWallpaper();
     if (this.swRunning) {
       this.swSec += 1;
     }
@@ -1449,8 +1748,13 @@ struct EntryView {
           iconId: 0
         });
       }
+      const remap = this.collapseSurfaceApps(merged);
+      if (Object.keys(remap).length > 0) {
+        this.remapDockKeys(remap);
+      }
       this.ensureDefaultApps(merged);
       this.apps = merged;
+      this.pruneDockDefaults();
       hilog.info(0x0000, 'DuoDesktop', 'EntryView apps=%{public}d width=%{public}d height=%{public}d cols=%{public}s',
         this.apps.length, this.screenWidth, this.screenHeight, this.appColumnsTemplate());
       this.loadIcons();
@@ -1462,6 +1766,82 @@ struct EntryView {
           (error as BusinessError).code, (error as BusinessError).message);
       }
     }
+  }
+
+  private collapseSurfaceApps(apps: DesktopApp[]): Record<string, string> {
+    const remap: Record<string, string> = {};
+    const families: ((app: DesktopApp) => boolean)[] = [
+      (app: DesktopApp) => this.isStoreApp(app),
+      (app: DesktopApp) => this.isFileManagerApp(app),
+      (app: DesktopApp) => this.isGalleryApp(app),
+      (app: DesktopApp) => this.isHandShakerApp(app),
+      (app: DesktopApp) => app.bundleName === 'com.ohos.settings'
+    ];
+    for (const match of families) {
+      let best: DesktopApp | undefined = undefined;
+      for (const app of apps) {
+        if (!match(app)) {
+          continue;
+        }
+        if (best === undefined || this.preferSurfaceApp(app, best)) {
+          best = app;
+        }
+      }
+      if (best === undefined) {
+        continue;
+      }
+      const kept: DesktopApp = best;
+      for (let i = apps.length - 1; i >= 0; i--) {
+        const app = apps[i];
+        if (app.key !== kept.key && match(app)) {
+          remap[app.key] = kept.key;
+          apps.splice(i, 1);
+        }
+      }
+    }
+    return remap;
+  }
+
+  private preferSurfaceApp(candidate: DesktopApp, existing: DesktopApp): boolean {
+    const candBuiltin = candidate.key.indexOf('builtin:') === 0;
+    const existBuiltin = existing.key.indexOf('builtin:') === 0;
+    if (candBuiltin !== existBuiltin) {
+      return candBuiltin;
+    }
+    const candMapped = SA_ICON_BUNDLES[candidate.bundleName] !== undefined;
+    const existMapped = SA_ICON_BUNDLES[existing.bundleName] !== undefined;
+    if (candMapped !== existMapped) {
+      return candMapped;
+    }
+    if (candidate.system !== existing.system) {
+      return candidate.system;
+    }
+    if (existing.name.trim() === '文件管理') {
+      return false;
+    }
+    return candidate.name.trim() === '文件管理';
+  }
+
+  private remapDockKeys(remap: Record<string, string>): void {
+    const next: string[] = [];
+    let changed = false;
+    for (const key of this.dockKeys) {
+      const mapped = remap[key] !== undefined ? remap[key] : key;
+      if (mapped !== key) {
+        changed = true;
+      }
+      if (next.indexOf(mapped) < 0) {
+        next.push(mapped);
+      } else {
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return;
+    }
+    this.dockKeys = next;
+    AppStorage.setOrCreate('duo_dock_keys', next);
+    this.writeStateFile(DOCK_STATE_FILE, JSON.stringify(next));
   }
 
   private loadIcons(): void {
@@ -1494,6 +1874,113 @@ struct EntryView {
   private openSmartisanStore(): void {
     this.smApp = 'store';
     this.smStoreTab = 'recommend';
+    this.storeQuery = '';
+    this.storeCategory = '全部';
+    this.storeSearchOpen = false;
+  }
+
+  private loadStoreIndex(): void {
+    try {
+      const bytes = getContext(this).resourceManager.getRawFileContentSync('store-index.json');
+      const text = util.TextDecoder.create('utf-8', { ignoreBOM: true }).decode(bytes);
+      const parsed = JSON.parse(text) as StoreIndexFile;
+      this.storeIndexSource = parsed.source || '';
+      this.storeFeaturedIds = parsed.featured || [];
+      this.storeIndex = parsed.apps || [];
+      hilog.info(0x0000, 'DuoDesktop', 'store index loaded apps=%{public}d', this.storeIndex.length);
+    } catch (error) {
+      this.storeIndex = [];
+      this.storeFeaturedIds = [];
+      this.storeIndexSource = '';
+      hilog.error(0x0000, 'DuoDesktop', 'store index load failed: %{public}s',
+        (error as BusinessError).message || 'unknown');
+    }
+  }
+
+  private storeCategories(): string[] {
+    const cats: string[] = ['全部'];
+    for (const entry of this.storeIndex) {
+      if (entry.category && cats.indexOf(entry.category) < 0) {
+        cats.push(entry.category);
+      }
+    }
+    return cats;
+  }
+
+  private storeCatalog(category: string): StoreIndexEntry[] {
+    const keyword = this.storeQuery.trim().toLocaleLowerCase();
+    const result: StoreIndexEntry[] = [];
+    for (const entry of this.storeIndex) {
+      if (category !== '全部' && entry.category !== category) {
+        continue;
+      }
+      if (keyword.length > 0) {
+        const haystack = `${entry.name} ${entry.summary} ${entry.bundle}`.toLocaleLowerCase();
+        if (haystack.indexOf(keyword) < 0) {
+          continue;
+        }
+      }
+      result.push(entry);
+    }
+    return result;
+  }
+
+  private storeFeatured(): StoreIndexEntry[] {
+    const result: StoreIndexEntry[] = [];
+    for (const id of this.storeFeaturedIds) {
+      for (const entry of this.storeIndex) {
+        if (entry.id === id) {
+          result.push(entry);
+          break;
+        }
+      }
+    }
+    return result;
+  }
+
+  private storeIndexedBundles(): string[] {
+    return this.storeIndex.map((entry: StoreIndexEntry) => entry.bundle);
+  }
+
+  private storeLocalApps(): DesktopApp[] {
+    const indexed = this.storeIndexedBundles();
+    return this.storeAppList().filter((app: DesktopApp) => indexed.indexOf(app.bundleName) < 0);
+  }
+
+  private openStoreEntry(entry: StoreIndexEntry): void {
+    hilog.info(0x0000, 'R3ONE', 'store entry name=' + entry.name + ' kind=' + entry.kind +
+      ' state=' + entry.state);
+    if (entry.state !== '内置') {
+      this.notify(`「${entry.name}」已收录在锤子索引源，安装通道尚未接入`);
+      return;
+    }
+    this.closeSmartisan();
+    switch (entry.kind) {
+      case 'settings':
+        this.openSmartisanSettings('root');
+        break;
+      case 'phone':
+        this.openSmartisanPhone();
+        break;
+      case 'files':
+        this.openSmartisanFiles();
+        break;
+      case 'gallery':
+        this.openSmartisanGallery();
+        break;
+      case 'handshaker':
+        this.openSmartisanHandShaker();
+        break;
+      case 'onestep':
+        this.summonOneStep();
+        break;
+      case 'pills':
+        this.openCapsuleVoice();
+        break;
+      default:
+        this.openSmartisanExtra(entry.kind);
+        break;
+    }
   }
 
   private isStoreApp(item: DesktopApp): boolean {
@@ -1649,6 +2136,14 @@ struct EntryView {
     } else if (kind === 'calendar') {
       this.calOffset = 0;
       this.calSel = new Date().getDate();
+    } else if (kind === 'weather') {
+      const saved = Number(this.readStateFile('duo_wx_city.txt'));
+      if (saved >= 0 && saved < WX_CITIES.length) {
+        this.wxCityIndex = saved;
+      }
+      if (!this.wxLoading && (this.wxTemp === '--' || Date.now() - this.wxLoadedAt > 30 * 60 * 1000)) {
+        void this.loadWeather();
+      }
     } else if (kind === 'recorder') {
       if (this.recList.length === 0) {
         this.recList = [
@@ -2579,16 +3074,28 @@ struct EntryView {
   }
 
   private closeSmartisan(): void {
+    hilog.info(0x0000, 'R3ONE', 'closeSmartisan app=' + this.smApp + ' tab=' + this.tab);
     this.smApp = 'none';
+    this.smHostKey = '';
     this.smPage = 'root';
     this.fmSelected = 'root';
+    this.smMax = false;
+    this.smWinW = 0;
+    this.smWinH = 0;
+    this.smWinX = 0;
+    this.smWinY = 0;
+    this.scheduleRunningRefresh(80);
   }
 
   private async launch(item: DesktopApp): Promise<void> {
     hilog.info(0x0000, 'DuoDesktop', 'launch name=%{public}s bundle=%{public}s', item.name, item.bundleName);
+    this.smHostKey = item.key;
     this.closeOverview();
     this.smWinX = 0;
     this.smWinY = 0;
+    this.smWinW = 0;
+    this.smWinH = 0;
+    this.smMax = false;
     this.smDragging = false;
     this.smHover = false;
     if (item.bundleName === 'com.ohos.settings') {
@@ -2664,6 +3171,8 @@ struct EntryView {
       }
       this.tab = 'workspace';
       this.recordLaunch(item);
+      this.markLaunched(item.key);
+      this.scheduleRunningRefresh(600);
     } catch (error) {
       this.notify(`无法打开：${(error as BusinessError).message || '未知错误'}`);
     }
@@ -2691,10 +3200,7 @@ struct EntryView {
     };
   }
 
-  // TNT's One Step keeps the dock bar at the top of the screen.
-  private dockAtTop(): boolean {
-    return this.oneStepOpen;
-  }
+  
 
   private recordLaunch(item: DesktopApp): void {
     const key = `history:${item.key}`;
@@ -2756,6 +3262,150 @@ struct EntryView {
     }
   }
 
+  // Dock dots follow live missions only; task history is for the task view.
+  private scheduleRunningRefresh(delay: number = 240): void {
+    setTimeout(() => {
+      if (!this.destroyed) {
+        void this.refreshRunningKeys();
+      }
+    }, delay);
+  }
+
+  private markLaunched(key: string): void {
+    if (this.launchedKeys.indexOf(key) < 0) {
+      this.launchedKeys.push(key);
+      if (this.launchedKeys.length > 24) {
+        this.launchedKeys.shift();
+      }
+    }
+    this.launchedUntil[key] = Date.now() + 8000;
+    if (this.runningKeys.indexOf(key) < 0) {
+      const next = this.runningKeys.slice();
+      next.push(key);
+      this.runningKeys = next;
+    }
+  }
+
+  private applyRunningKeys(alive: string[] | undefined): void {
+    if (this.destroyed) {
+      return;
+    }
+    const now = Date.now();
+    let keys: string[] = [];
+    for (const key of this.launchedKeys) {
+      const pending = this.launchedUntil[key] !== undefined && this.launchedUntil[key] > now;
+      if (alive === undefined || pending || alive.indexOf(key) >= 0) {
+        keys.push(key);
+      }
+    }
+    const next = keys.slice().sort().join('|');
+    if (next !== this.runningKeys.slice().sort().join('|')) {
+      this.runningKeys = keys;
+    }
+  }
+
+  private async refreshRunningKeys(): Promise<void> {
+    try {
+      const missions = await missionManager.getMissionInfos('', 32);
+      if (this.destroyed) {
+        return;
+      }
+      this.missionApiDown = false;
+      const alive: string[] = [];
+      for (const mission of missions) {
+        const bundle = mission.want.bundleName || '';
+        if (!bundle || bundle === 'com.ohos.launcher') {
+          continue;
+        }
+        for (const appItem of this.apps) {
+          if (appItem.bundleName === bundle && alive.indexOf(appItem.key) < 0) {
+            alive.push(appItem.key);
+          }
+        }
+      }
+      this.applyRunningKeys(alive);
+    } catch (error) {
+      this.missionApiDown = true;
+      this.applyRunningKeys(await this.queryRunningProcessKeys());
+    }
+  }
+
+  private async queryRunningProcessKeys(): Promise<string[] | undefined> {
+    const alive: string[] = [];
+    try {
+      const infos = await appManager.getRunningProcessInformation();
+      for (const info of infos) {
+        for (const bundle of (info.bundleNames ?? [])) {
+          if (!bundle || bundle === 'com.ohos.launcher') {
+            continue;
+          }
+          for (const appItem of this.apps) {
+            if (appItem.bundleName === bundle && alive.indexOf(appItem.key) < 0) {
+              alive.push(appItem.key);
+            }
+          }
+        }
+      }
+      return alive;
+    } catch (error) {
+      return undefined;
+    }
+  }
+
+  private watchMissions(): void {
+    if (this.missionListenerId >= 0 || this.destroyed) {
+      return;
+    }
+    try {
+      this.missionListenerId = missionManager.on('mission', {
+        onMissionCreated: (mission: number) => {
+          this.scheduleRunningRefresh(120);
+          this.scheduleStageRefresh(500);
+        },
+        onMissionDestroyed: (mission: number) => {
+          this.scheduleRunningRefresh(120);
+          this.scheduleStageRefresh(500);
+        },
+        onMissionClosed: (mission: number) => {
+          this.scheduleRunningRefresh(120);
+          this.scheduleStageRefresh(500);
+        },
+        onMissionMovedToFront: (mission: number) => {
+          this.scheduleRunningRefresh(120);
+          this.scheduleStageRefresh(700);
+        },
+        onMissionSnapshotChanged: (mission: number) => {
+        },
+        onMissionLabelUpdated: (mission: number) => {
+        },
+        onMissionIconUpdated: (mission: number, icon: image.PixelMap) => {
+        }
+      });
+    } catch (error) {
+    }
+    if (this.runningPollTimer < 0) {
+      this.runningPollTimer = setInterval(() => {
+        void this.refreshRunningKeys();
+      }, 5000);
+    }
+  }
+
+  private unwatchMissions(): void {
+    if (this.runningPollTimer >= 0) {
+      clearInterval(this.runningPollTimer);
+      this.runningPollTimer = -1;
+    }
+    const listenerId = this.missionListenerId;
+    this.missionListenerId = -1;
+    if (listenerId >= 0) {
+      try {
+        missionManager.off('mission', listenerId).catch(() => {
+        });
+      } catch (error) {
+      }
+    }
+  }
+
   private releaseOverviewShots(): void {
     for (const shot of this.overviewShots) {
       if (shot.pixel !== undefined) {
@@ -2781,6 +3431,7 @@ struct EntryView {
     this.notesOpen = false;
     this.wallpaperOpen = false;
     this.controlOpen = false;
+    this.recentsOpen = false;
     this.bangOpen = false;
     this.dismissLegacyAiPanel();
     this.selected = undefined;
@@ -2788,8 +3439,11 @@ struct EntryView {
     if (this.tab !== 'workspace') {
       this.tab = 'workspace';
     }
+    this.closeStageRail();
     this.releaseOverviewShots();
     this.overviewLoading = true;
+    this.overviewOpenedAt = Date.now();
+    hilog.info(0x0000, 'R3EDGE', 'overview open');
     animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
       this.overviewOpen = true;
     });
@@ -2800,6 +3454,12 @@ struct EntryView {
     if (!this.overviewOpen) {
       return;
     }
+    if (this.cornerReleaseGuard) {
+      this.cornerReleaseGuard = false;
+      hilog.info(0x0000, 'R3EDGE', 'corner release close swallowed');
+      return;
+    }
+    hilog.info(0x0000, 'R3EDGE', 'overview close');
     this.overviewRequestId++;
     animateTo({ duration: 220, curve: Curve.EaseIn }, () => {
       this.overviewOpen = false;
@@ -2834,7 +3494,7 @@ struct EntryView {
         pending.push({
           missionId: mission.missionId,
           bundleName: bundleName,
-          label: label.length > 0 ? label : (item !== undefined ? item.name : bundleName),
+          label: item !== undefined ? item.name : (label.length > 0 ? label : bundleName),
           ratio: 1.6,
           closable: mission.lockedState !== true && mission.unclearable !== true
         });
@@ -2969,7 +3629,329 @@ struct EntryView {
   }
 
   private overviewTileHeight(): number {
-    return this.px(this.compact() ? 196 : 306);
+    const base = this.compact() ? 196 : 306;
+    const rows = Math.max(1, Math.ceil(Math.max(1, this.overviewShots.length) / 2));
+    const avail = this.screenHeight - this.px(TNT_DOCK_CELL_H + 48) - rows * this.px(34);
+    const fit = Math.floor(avail / rows);
+    return Math.max(this.px(120), Math.min(this.px(base), fit));
+  }
+
+  private toggleStageRail(): void {
+    if (this.stageRailOpen) {
+      this.closeStageRail();
+      return;
+    }
+    this.openStageRail();
+  }
+
+  private openStageRail(): void {
+    if (this.stageRailOpen) {
+      return;
+    }
+    if (this.overviewOpen) {
+      this.closeOverview();
+    }
+    this.searchOpen = false;
+    this.notesOpen = false;
+    this.wallpaperOpen = false;
+    this.bangOpen = false;
+    this.selected = undefined;
+    animateTo({ duration: 220, curve: Curve.EaseOut }, () => {
+      this.stageRailOpen = true;
+    });
+    void this.loadStageShots(true);
+  }
+
+  private closeStageRail(): void {
+    if (!this.stageRailOpen) {
+      return;
+    }
+    this.stageRequestId++;
+    animateTo({ duration: 180, curve: Curve.EaseIn }, () => {
+      this.stageRailOpen = false;
+    });
+    setTimeout(() => {
+      if (!this.destroyed && !this.stageRailOpen) {
+        this.releaseStageShots();
+      }
+    }, 220);
+  }
+
+  private releaseStageShots(): void {
+    for (const shot of this.stageShots) {
+      if (shot.pixel !== undefined) {
+        try {
+          shot.pixel.release();
+        } catch (error) {
+        }
+      }
+    }
+    this.stageShots = [];
+  }
+
+  // 台前调度 rail: a compact left-edge stack of the background missions with
+  // live snapshots, macOS-Stage-Manager style. Pixels are refreshed only when
+  // the mission set changes; unchanged cards keep their cached snapshot.
+  private scheduleStageRefresh(delay: number): void {
+    if (!this.stageRailOpen) {
+      return;
+    }
+    if (this.stageTimer >= 0) {
+      clearTimeout(this.stageTimer);
+    }
+    this.stageTimer = setTimeout(() => {
+      this.stageTimer = -1;
+      if (!this.destroyed && this.stageRailOpen) {
+        void this.loadStageShots(false);
+      }
+    }, delay);
+  }
+
+  private async loadStageShots(force: boolean): Promise<void> {
+    if (!this.stageRailOpen || this.destroyed) {
+      return;
+    }
+    const requestId = ++this.stageRequestId;
+    const cached: OverviewShot[] = force ? [] : this.stageShots.slice();
+    try {
+      const missions = await missionManager.getMissionInfos('', 16);
+      if (this.destroyed || requestId !== this.stageRequestId || !this.stageRailOpen) {
+        return;
+      }
+      const sorted = missions.slice().sort((a, b) => {
+        const left = Date.parse(b.timestamp);
+        const right = Date.parse(a.timestamp);
+        return (Number.isFinite(left) ? left : 0) - (Number.isFinite(right) ? right : 0);
+      });
+      const wanted: OverviewShot[] = [];
+      for (const mission of sorted) {
+        const bundleName = mission.want.bundleName || '';
+        if (bundleName.length === 0 || bundleName === 'com.ohos.launcher') {
+          continue;
+        }
+        const item = this.apps.find((appItem) => appItem.bundleName === bundleName);
+        const label = (mission.label || '').trim();
+        wanted.push({
+          missionId: mission.missionId,
+          bundleName: bundleName,
+          label: item !== undefined ? item.name : (label.length > 0 ? label : bundleName),
+          ratio: 1.6,
+          closable: mission.lockedState !== true && mission.unclearable !== true
+        });
+        if (wanted.length === 7) {
+          break;
+        }
+      }
+      for (const shot of cached) {
+        if (shot.pixel === undefined || wanted.find((entry) => entry.missionId === shot.missionId) === undefined) {
+          continue;
+        }
+        const target = wanted.find((entry) => entry.missionId === shot.missionId);
+        if (target !== undefined) {
+          target.pixel = shot.pixel;
+          target.ratio = shot.ratio;
+        }
+      }
+      const keptIds = wanted.filter((entry) => entry.pixel !== undefined).map((entry) => entry.missionId);
+      for (const shot of cached) {
+        if (shot.pixel !== undefined && keptIds.indexOf(shot.missionId) < 0) {
+          try {
+            shot.pixel.release();
+          } catch (error) {
+          }
+        }
+      }
+      const missing = wanted.filter((entry) => entry.pixel === undefined);
+      this.stageLoading = missing.length > 0;
+      this.stageShots = wanted;
+      for (const shot of missing) {
+        let pixel: image.PixelMap | undefined = undefined;
+        let ratio = shot.ratio;
+        try {
+          const snap = await missionManager.getMissionSnapShot('', shot.missionId);
+          if (this.destroyed || requestId !== this.stageRequestId || !this.stageRailOpen) {
+            if (snap.snapshot !== undefined) {
+              snap.snapshot.release();
+            }
+            return;
+          }
+          pixel = snap.snapshot;
+          try {
+            await pixel.flip(false, true);
+          } catch (error) {
+          }
+          try {
+            const info = await snap.snapshot.getImageInfo();
+            if (info.size.width > 0 && info.size.height > 0) {
+              ratio = info.size.width / info.size.height;
+            }
+          } catch (error) {
+          }
+        } catch (error) {
+        }
+        const next = this.stageShots.slice();
+        const target = next.find((entry) => entry.missionId === shot.missionId);
+        if (target !== undefined && target.pixel === undefined) {
+          target.pixel = pixel;
+          target.ratio = Math.min(2.0, Math.max(0.62, ratio));
+          this.stageShots = next;
+        } else if (pixel !== undefined) {
+          try {
+            pixel.release();
+          } catch (error) {
+          }
+        }
+      }
+      this.stageLoading = false;
+    } catch (error) {
+      if (!this.destroyed && requestId === this.stageRequestId) {
+        this.stageLoading = false;
+        if (force) {
+          this.notify('无法读取窗口列表');
+        }
+      }
+    }
+  }
+
+  private async focusStageMission(missionId: number): Promise<void> {
+    try {
+      await missionManager.moveMissionToFront(missionId);
+    } catch (error) {
+      this.notify('无法切换到该窗口');
+    }
+  }
+
+  // Win11-style edge snap: drag a window to the left/right border for a half
+  // screen, or to the top border to maximize. A translucent preview shows the
+  // landing zone while dragging.
+  private updateSnapZone(): void {
+    if (this.smTouchMode !== 1 || this.smMax) {
+      if (this.snapZone !== 0) {
+        this.snapZone = 0;
+      }
+      return;
+    }
+    const winW = this.smWidth();
+    const winH = this.smHeight();
+    const left = (this.screenWidth - winW) / 2 + this.smWinX;
+    const top = (this.screenHeight - winH) / 2 + this.smWinY;
+    let zone = 0;
+    if (top <= this.px(8)) {
+      zone = 3;
+    } else if (left <= this.px(12)) {
+      zone = 1;
+    } else if (left + winW >= this.screenWidth - this.px(12)) {
+      zone = 2;
+    }
+    if (zone !== this.snapZone) {
+      hilog.info(0x0000, 'R3EDGE', 'snap zone=' + zone);
+      this.snapZone = zone;
+    }
+  }
+
+  private applySmSnap(): void {
+    const zone = this.snapZone;
+    this.snapZone = 0;
+    if (zone === 0 || this.smApp === 'none') {
+      return;
+    }
+    hilog.info(0x0000, 'R3EDGE', 'snap apply zone=' + zone);
+    if (zone === 3) {
+      if (!this.smMax) {
+        this.toggleSmMax();
+      }
+      return;
+    }
+    const gap = this.px(10);
+    const width = Math.round((this.screenWidth - gap * 3) / 2);
+    this.smMax = false;
+    this.smWinW = width;
+    this.smWinH = this.smMaxHeight();
+    const winW = this.smWidth();
+    const halfSpan = (this.screenWidth - winW) / 2;
+    this.smWinX = zone === 1
+      ? Math.round(gap - halfSpan)
+      : Math.round(this.screenWidth - winW - gap - halfSpan);
+    this.smWinY = this.smMaxOffsetY();
+  }
+
+  private snapPreviewWidth(): number {
+    if (this.snapZone === 3) {
+      return Math.round(this.screenWidth * 0.96);
+    }
+    return Math.round((this.screenWidth - this.px(30)) / 2);
+  }
+
+  private snapPreviewHeight(): number {
+    return this.smMaxHeight();
+  }
+
+  private snapPreviewX(): number {
+    if (this.snapZone === 2) {
+      return Math.round(this.screenWidth - this.snapPreviewWidth() - this.px(10));
+    }
+    if (this.snapZone === 3) {
+      return Math.round(this.screenWidth * 0.02);
+    }
+    return this.px(10);
+  }
+
+  private snapPreviewY(): number {
+    return Math.round((this.screenHeight - this.snapPreviewHeight()) / 2 + this.smMaxOffsetY());
+  }
+
+  // macOS hot corner: resting the pointer in the top-left corner for a beat
+  // opens the window overview. A soft corner glow signals the dwell.
+  private updateHotCorner(hot: boolean): void {
+    if (!hot) {
+      if (this.cornerTimer >= 0) {
+        clearTimeout(this.cornerTimer);
+        this.cornerTimer = -1;
+      }
+      if (this.cornerHot) {
+        this.cornerHot = false;
+      }
+      return;
+    }
+    if (this.cornerTimer >= 0 || this.overviewOpen) {
+      return;
+    }
+    hilog.info(0x0000, 'R3EDGE', 'hot corner armed');
+    this.cornerHot = true;
+    this.cornerTimer = setTimeout(() => {
+      this.cornerTimer = -1;
+      this.cornerHot = false;
+      if (!this.destroyed && !this.overviewOpen && !this.smDragging && !this.sysDragging) {
+        hilog.info(0x0000, 'R3EDGE', 'hot corner dwell fired');
+        this.cornerReleaseGuard = true;
+        setTimeout(() => {
+          this.cornerReleaseGuard = false;
+        }, 2600);
+        this.openOverview();
+      }
+    }, 420);
+  }
+
+  // Touch path: hold in the top-left corner region also triggers the dwell,
+  // mirroring the mouse hover behavior for touch screens.
+  private updateHotCornerTouch(event: TouchEvent): void {
+    const changed = event.changedTouches !== undefined && event.changedTouches.length > 0
+      ? event.changedTouches[0] : undefined;
+    const active = event.touches !== undefined && event.touches.length > 0
+      ? event.touches[0] : changed;
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel || active === undefined) {
+      this.updateHotCorner(false);
+      return;
+    }
+    const point = active;
+    if (event.type === TouchType.Down) {
+      hilog.info(0x0000, 'R3EDGE', 'corner touch down src=' + event.source +
+        ' x=' + Math.round(point.screenX) + ' y=' + Math.round(point.screenY));
+    }
+    const inCorner = point.screenX <= this.px(72) && point.screenY <= this.px(96) &&
+      !this.overviewOpen && !this.stageRailOpen && !this.controlOpen && !this.aiPanelMounted &&
+      !this.smDragging && !this.sysDragging;
+    this.updateHotCorner(inCorner);
   }
 
   private overviewTileWidth(shot: OverviewShot): number {
@@ -3076,6 +4058,7 @@ struct EntryView {
   }
 
   private openApps(): void {
+    hilog.info(0x0000, 'R3EDGE', 'openApps enter');
     this.closeOverview();
     this.tab = 'apps';
     this.searchOpen = false;
@@ -3094,6 +4077,7 @@ struct EntryView {
   }
 
   private openSearch(): void {
+    hilog.info(0x0000, 'R3EDGE', 'openSearch enter');
     this.closeOverview();
     this.searchOpen = true;
     this.notesOpen = false;
@@ -3397,6 +4381,105 @@ struct EntryView {
     return Math.max(-limit, Math.min(limit, y));
   }
 
+  private dockReserve(): number {
+    return this.px(TNT_DOCK_CELL_H);
+  }
+
+  private smMaxHeight(): number {
+    return Math.max(this.px(280), this.screenHeight - this.dockReserve() - this.px(20));
+  }
+
+  private smMaxOffsetY(): number {
+    return -Math.round(this.dockReserve() / 2);
+  }
+
+  private smClampX(x: number): number {
+    const limit = Math.max(0, (this.screenWidth - this.smWidth()) / 2 - this.px(8));
+    return Math.round(Math.max(-limit, Math.min(limit, x)));
+  }
+
+  private smClampY(y: number): number {
+    const h = this.smHeight();
+    const minY = this.px(8) - (this.screenHeight - h) / 2;
+    const maxY = (this.screenHeight - h) / 2 - this.dockReserve() - this.px(8);
+    if (maxY < minY) {
+      return Math.round(maxY);
+    }
+    return Math.round(Math.max(minY, Math.min(maxY, y)));
+  }
+
+  private handleSmWindowTouch(event: TouchEvent): void {
+    if (event.touches === undefined || event.touches.length === 0) {
+      return;
+    }
+    const touch = event.touches[0];
+    const winW = this.smMax ? Math.round(this.screenWidth * 0.96) : this.smWidth();
+    const winH = this.smMax ? this.smMaxHeight() : this.smHeight();
+    const left = (this.screenWidth - winW) / 2 + this.smWinX;
+    const top = (this.screenHeight - winH) / 2 + this.smWinY;
+    if (event.type === TouchType.Down) {
+      this.smTouchMode = 0;
+      this.snapZone = 0;
+      const localX = touch.windowX - left;
+      const localY = touch.windowY - top;
+      if (localX >= 0 && localX <= winW && localY >= 0 && localY <= this.px(52)) {
+        this.smTouchMode = 1;
+        this.smDragging = true;
+        this.smTouchWinX0 = this.smWinX;
+        this.smTouchWinY0 = this.smWinY;
+      } else if (!this.smMax && localX >= winW - this.px(34) && localY >= winH - this.px(34)) {
+        this.smTouchMode = 2;
+        this.smResizing = true;
+        this.smTouchW0 = this.smWidth();
+        this.smTouchH0 = this.smHeight();
+        this.smTouchWinX0 = this.smWinX;
+        this.smTouchWinY0 = this.smWinY;
+      }
+      this.smTouchSX = touch.windowX;
+      this.smTouchSY = touch.windowY;
+      if (this.smTouchMode !== 0) {
+        hilog.info(0x0000, 'R3EDGE', 'sm drag mode=' + this.smTouchMode +
+          ' local=' + Math.round(localX) + ',' + Math.round(localY));
+      }
+      return;
+    }
+    if (event.type === TouchType.Move) {
+      const dx = touch.windowX - this.smTouchSX;
+      const dy = touch.windowY - this.smTouchSY;
+      if (this.smTouchMode === 1) {
+        this.smWinX = this.smClampX(this.smTouchWinX0 + dx);
+        this.smWinY = this.smClampY(this.smTouchWinY0 + dy);
+        this.updateSnapZone();
+      } else if (this.smTouchMode === 2) {
+        const maxW = Math.max(this.px(240), this.screenWidth - this.px(20));
+        const maxH = Math.max(this.px(280), this.screenHeight - this.dockReserve() - this.px(20));
+        const w = Math.max(this.px(240), Math.min(this.smTouchW0 + dx, maxW));
+        const h = Math.max(this.px(280), Math.min(this.smTouchH0 + dy, maxH));
+        this.smWinW = Math.round(w);
+        this.smWinH = Math.round(h);
+        this.smWinX = this.smClampX(this.smTouchWinX0 + (w - this.smTouchW0) / 2);
+        this.smWinY = this.smClampY(this.smTouchWinY0 + (h - this.smTouchH0) / 2);
+      }
+      return;
+    }
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      if (event.type === TouchType.Up) {
+        this.applySmSnap();
+      } else {
+        this.snapZone = 0;
+      }
+      this.smTouchMode = 0;
+      this.smDragging = false;
+      this.smResizing = false;
+    }
+  }
+
+  private toggleSmMax(): void {
+    this.smMax = !this.smMax;
+    this.smWinX = 0;
+    this.smWinY = this.smMax ? this.smMaxOffsetY() : 0;
+  }
+
   private async createFloatWindow(mode: string): Promise<window.Window | undefined> {
     const width = this.floatWidth(mode);
     const height = this.floatHeight(mode);
@@ -3661,17 +4744,18 @@ struct EntryView {
     return this.screenWidth - this.px(this.aiPanelWidth()) + this.px(this.aiPanelOffset);
   }
 
-  // TNT One Step is not a mode: the top landing dock exists only while content
-  // is being dragged (file, text or a flash capsule) and folds away on release.
+  // TNT One Step is not a mode: the side panel slides out while content is
+  // being dragged (file, text or a flash capsule) and folds away on release.
   private summonOneStep(): void {
+    hilog.info(0x0000, 'R3ONE', 'summon open=' + (this.oneStepOpen ? 1 : 0) +
+      ' tab=' + this.tab + ' sm=' + this.smApp + ' w=' + this.screenWidth);
     if (this.oneStepTimer >= 0) {
       clearTimeout(this.oneStepTimer);
       this.oneStepTimer = -1;
     }
     if (!this.oneStepOpen) {
-      animateTo({ duration: 200, curve: Curve.EaseOut }, () => {
-        this.oneStepOpen = true;
-      });
+      this.oneStepOpen = true;
+      hilog.info(0x0000, 'R3ONE', 'summon applied open=' + (this.oneStepOpen ? 1 : 0));
     }
     this.oneStepTimer = setTimeout(() => {
       this.oneStepTimer = -1;
@@ -3682,6 +4766,7 @@ struct EntryView {
   }
 
   private closeOneStep(): void {
+    hilog.info(0x0000, 'R3ONE', 'close open=' + (this.oneStepOpen ? 1 : 0));
     if (this.oneStepTimer >= 0) {
       clearTimeout(this.oneStepTimer);
       this.oneStepTimer = -1;
@@ -3689,9 +4774,7 @@ struct EntryView {
     if (!this.oneStepOpen) {
       return;
     }
-    animateTo({ duration: 180, curve: Curve.EaseIn }, () => {
-      this.oneStepOpen = false;
-    });
+    this.oneStepOpen = false;
   }
 
   private showTaskManager(): void {
@@ -3728,10 +4811,11 @@ struct EntryView {
     const menuHeight = 132;
     const targetX = Math.min(Math.max(8, x - menuWidth / 2),
       Math.max(8, this.screenWidth - menuWidth - 8));
-    const rawY = this.dockAtTop() ? y + 6 : y - menuHeight - 6;
+    const rawY = y - menuHeight - 6;
     this.dockMenuX = targetX;
     this.dockMenuY = Math.max(8, Math.min(rawY, this.screenHeight - menuHeight - 8));
     this.controlOpen = false;
+    this.appMenuOpen = false;
     this.dockMenuOpen = true;
   }
 
@@ -3789,9 +4873,12 @@ struct EntryView {
   }
 
   private openDockFiles(): void {
+    hilog.info(0x0000, 'R3EDGE', 'openDockFiles enter');
     this.closeOverview();
+    this.tab = 'workspace';
     const bundles: string[] = [
-      'com.smartisanos.filemanager', 'com.ohos.filemanager', 'com.ohos.files',
+      'com.smartisanos.filemanager', 'com.ohos.filemanager',
+      'com.ohos.UserFile.ExternalFileManager', 'com.ohos.files',
       'com.ohos.fileman', 'com.ohos.filemanagement'
     ];
     let target: DesktopApp | undefined = undefined;
@@ -3802,9 +4889,12 @@ struct EntryView {
       }
     }
     if (target === undefined) {
-      target = this.apps.find((item: DesktopApp) => /文件|file/i.test(`${item.name} ${item.bundleName}`));
+      target = this.apps.find((item: DesktopApp) =>
+        item.bundleName.toLowerCase().indexOf('filepicker') < 0 &&
+        /文件|file/i.test(`${item.name} ${item.bundleName}`));
     }
     if (target === undefined) {
+      this.smHostKey = '';
       this.openSmartisanFiles();
       return;
     }
@@ -4196,6 +5286,138 @@ struct EntryView {
         (error as BusinessError).code || 0);
     }
     return rows;
+  }
+
+  private openPowerMenu(): void {
+    this.closeOverview();
+    this.controlOpen = false;
+    this.recentsOpen = false;
+    this.powerOpen = true;
+  }
+
+  private powerGranted(name: string): boolean {
+    try {
+      const info = bundleManager.getBundleInfoForSelfSync(
+        bundleManager.BundleFlag.GET_BUNDLE_INFO_WITH_APPLICATION);
+      const atMgr = abilityAccessCtrl.createAtManager();
+      const status = atMgr.checkAccessTokenSync(info.appInfo.accessTokenId, name as Permissions);
+      return status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  private runPowerAction(label: string, permissions: string[], action: () => void): void {
+    let granted = false;
+    for (const name of permissions) {
+      const ok = this.powerGranted(name);
+      hilog.info(0x0000, 'DuoDesktop', 'power perm=%{public}s granted=%{public}d', name, ok ? 1 : 0);
+      granted = granted || ok;
+    }
+    this.powerOpen = false;
+    if (!granted) {
+      this.notify(`${label}失败：系统未授予电源权限`);
+      return;
+    }
+    try {
+      action();
+    } catch (error) {
+      this.notify(`${label}失败：${(error as BusinessError).message || '未知错误'}`);
+    }
+  }
+
+  private powerArc(radius: number, startDeg: number, endDeg: number, cx: number, cy: number): string {
+    const rad = (deg: number): number => deg * Math.PI / 180;
+    const sx = this.px(cx + radius * Math.cos(rad(startDeg)));
+    const sy = this.px(cy + radius * Math.sin(rad(startDeg)));
+    const ex = this.px(cx + radius * Math.cos(rad(endDeg)));
+    const ey = this.px(cy + radius * Math.sin(rad(endDeg)));
+    const large = Math.abs(endDeg - startDeg) > 180 ? 1 : 0;
+    const sweep = endDeg > startDeg ? 1 : 0;
+    return `M${sx} ${sy} A${this.px(radius)} ${this.px(radius)} 0 ${large} ${sweep} ${ex} ${ey}`;
+  }
+
+  @Builder
+  private powerAction(label: string, danger: boolean, reboot: boolean, action: () => void) {
+    Column({ space: this.px(9) }) {
+      Stack({ alignContent: Alignment.Center }) {
+        if (reboot) {
+          Path()
+            .commands(this.powerArc(7, 300, 610, 12, 12.5))
+            .width(this.px(24))
+            .height(this.px(24))
+            .fill(Color.Transparent)
+            .stroke(PANEL_INK)
+            .strokeWidth(this.px(2))
+            .strokeLineCap(LineCapStyle.Round)
+          Path()
+            .commands(`M${this.px(11.3)} ${this.px(5.3)} L${this.px(9.8)} ${this.px(9.5)} L${this.px(7.5)} ${this.px(3.1)} Z`)
+            .width(this.px(24))
+            .height(this.px(24))
+            .fill(PANEL_INK)
+            .stroke(Color.Transparent)
+        } else {
+          Path()
+            .commands(`M${this.px(12)} ${this.px(3.5)} L${this.px(12)} ${this.px(11.5)} ` +
+              this.powerArc(7, -50, 230, 12, 13))
+            .width(this.px(24))
+            .height(this.px(24))
+            .fill(Color.Transparent)
+            .stroke('#FFFFFF')
+            .strokeWidth(this.px(2))
+            .strokeLineCap(LineCapStyle.Round)
+        }
+      }
+      .width(this.px(84))
+      .height(this.px(84))
+      .borderRadius(this.px(42))
+      .backgroundColor(danger ? '#E65C53' : '#F7FFFFFF')
+      .border({ width: 1, color: danger ? '#40FFFFFF' : '#1F000000' })
+      .shadow({ radius: this.px(SA_SHADOW_CARD_R), color: SA_SHADOW_CARD_COLOR, offsetX: 0, offsetY: this.px(2) })
+      .onClick(action)
+
+      Text(label)
+        .fontSize(this.px(13.5))
+        .fontColor(PANEL_INK)
+        .fontFamily(TNT_FONT_FAMILY)
+    }
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  @Builder
+  private powerDialog() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#73000000')
+        .transition(r3Fade())
+        .onClick(() => {
+          this.powerOpen = false;
+        })
+
+      Row({ space: this.px(64) }) {
+        this.powerAction('重启', false, true, () => {
+          this.runPowerAction('重启', ['ohos.permission.REBOOT'], () => {
+            power.reboot('user');
+          });
+        })
+        this.powerAction('关机', true, false, () => {
+          this.runPowerAction('关机', ['ohos.permission.REBOOT', 'ohos.permission.SHUTDOWN'], () => {
+            power.shutdown('user');
+          });
+        })
+      }
+      .padding({ left: this.px(56), right: this.px(56), top: this.px(34), bottom: this.px(28) })
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(this.px(18))
+      .backgroundColor(GLASS_BG)
+      .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
+      .border({ width: 1, color: '#66FFFFFF' })
+      .shadow({ radius: this.px(SA_SHADOW_PANEL_R), color: SA_SHADOW_PANEL_COLOR, offsetX: 0, offsetY: this.px(12) })
+    }
+    .width('100%')
+    .height('100%')
   }
 
   private runInfoGranted(): boolean {
@@ -4756,7 +5978,13 @@ struct EntryView {
           important: parsed.important === true,
           category: typeof parsed.category === 'number' && parsed.category >= 0 && parsed.category <= 4
             ? Math.floor(parsed.category) : 0,
-          audio: typeof parsed.audio === 'string' ? parsed.audio : undefined
+          audio: typeof parsed.audio === 'string' ? parsed.audio : undefined,
+          tags: Array.isArray(parsed.tags) ? parsed.tags.filter((tag: string) => typeof tag === 'string').slice(0, 6) : undefined,
+          aiTitle: typeof parsed.aiTitle === 'string' ? parsed.aiTitle : undefined,
+          aiBrief: typeof parsed.aiBrief === 'string' ? parsed.aiBrief : undefined,
+          polished: typeof parsed.polished === 'string' ? parsed.polished : undefined,
+          todos: Array.isArray(parsed.todos) ? parsed.todos.filter((todo: string) => typeof todo === 'string').slice(0, 6) : undefined,
+          scene: typeof parsed.scene === 'string' ? parsed.scene : undefined
         };
       }
     } catch (error) {
@@ -4774,7 +6002,13 @@ struct EntryView {
       done: note.done,
       important: note.important,
       category: note.category,
-      audio: note.audio
+      audio: note.audio,
+      tags: note.tags ? note.tags.slice(0, 6) : undefined,
+      aiTitle: note.aiTitle,
+      aiBrief: note.aiBrief,
+      polished: note.polished,
+      todos: note.todos ? note.todos.slice(0, 6) : undefined,
+      scene: note.scene
     };
   }
 
@@ -5007,9 +6241,361 @@ struct EntryView {
     }
   }
 
+  private async runLocalVoiceCommand(content: string): Promise<boolean> {
+    const steps = TntAiCore.parseCommand(content);
+    if (steps.length === 0) {
+      return false;
+    }
+    const notes: string[] = [];
+    for (const step of steps) {
+      let result = '';
+      if (step.kind === 'open') {
+        result = this.openAppByKey(step.target) ? '已打开' : '未找到应用';
+        step.done = result === '已打开';
+      } else if (step.kind === 'close') {
+        this.smApp = 'none';
+        this.sceneSplit = '';
+        result = '已收起当前窗口';
+        step.done = true;
+      } else if (step.kind === 'note') {
+        const parts = step.target.split('\u0001');
+        const target = parts[0];
+        const text = parts.length > 1 ? parts[1] : '';
+        if (target === 'capsule') {
+          if (text.length > 0) {
+            this.addCapsuleNote(text);
+          }
+          this.openSmartisanExtra('notes');
+          result = text.length > 0 ? '已收进闪念胶囊' : '已打开便签';
+          step.done = true;
+        } else {
+          this.openSmartisanExtra('notes');
+          if (text.length > 0) {
+            this.ntDraft = text;
+          }
+          result = '已打开便签';
+          step.done = true;
+        }
+      } else if (step.kind === 'scene') {
+        this.applyScene(step.target);
+        result = '已套用场景布局建议';
+        step.done = true;
+      } else if (step.kind === 'tile') {
+        const first = TntAiCore.findApp(step.target);
+        if (first === 'gallery') {
+          this.applyScene('design');
+        } else if (first === 'notes') {
+          this.applyScene('write');
+        } else {
+          this.applyScene('code');
+        }
+        result = '已并排打开主窗口与场景参考窗';
+        step.done = true;
+      } else if (step.kind === 'compress') {
+        const outputs = await this.voiceCompressImages(3);
+        this.openSmartisanFiles();
+        result = outputs.length > 0 ? `已压缩 ${outputs.length} 张图为 JPEG` : '没有找到可压缩的截图';
+        step.done = outputs.length > 0;
+        step.skipped = outputs.length === 0;
+      } else if (step.kind === 'move') {
+        const moved = this.voiceMoveFiles(step.target);
+        this.openSmartisanFiles();
+        result = moved > 0 ? `已移动 ${moved} 个文件到「${this.voiceFolderName(step.target)}」` : '没有可移动的文件';
+        step.done = moved > 0;
+        step.skipped = moved === 0;
+      } else if (step.kind === 'screenshot') {
+        this.openSmartisanGallery();
+        result = '已打开相册，截图默认按时间排在前面';
+        step.skipped = true;
+      } else {
+        result = '暂不能本地执行';
+        step.skipped = true;
+      }
+      notes.push(`${step.id}. ${step.done ? '✅' : '⚠️'} ${step.label} · ${result}`);
+    }
+    const summary = `已按你的话拆成 ${steps.length} 步：\n${notes.join('\n')}`;
+    const now = Date.now();
+    this.aiMessages = this.aiMessages.concat([
+      { id: now, role: 'user', content: content, createdAt: now },
+      { id: now + 1, role: 'assistant', content: summary, createdAt: now }
+    ]).slice(-60);
+    this.aiDraft = '';
+    this.aiError = '';
+    this.notify(`本机已执行 ${steps.length} 步调度`);
+    return true;
+  }
+
+  private openAppByKey(key: string): boolean {
+    if (key === 'files') {
+      this.openSmartisanFiles();
+      return true;
+    }
+    if (key === 'gallery') {
+      this.openSmartisanGallery();
+      return true;
+    }
+    if (key === 'settings') {
+      this.openSmartisanSettings('root');
+      return true;
+    }
+    if (key === 'store') {
+      this.openSmartisanStore();
+      return true;
+    }
+    if (key === 'weather') {
+      this.openSmartisanExtra('weather');
+      return true;
+    }
+    if (key === 'notes' || key === 'browser' || key === 'calculator' || key === 'music' ||
+      key === 'clock' || key === 'calendar' || key === 'recorder' || key === 'mail' ||
+      key === 'mms' || key === 'contacts' || key === 'camera' || key === 'video') {
+      this.openSmartisanExtra(key);
+      return true;
+    }
+    return false;
+  }
+
+  private applyScene(scene: string): void {
+    if (scene === 'code') {
+      this.openSmartisanFiles();
+      this.smWinX = -this.px(390);
+      this.smWinY = this.px(10);
+      this.sceneSplit = 'code';
+      this.notify('编码场景：文件管理器与闪念文档参考已左右并排');
+      return;
+    }
+    if (scene === 'design') {
+      this.openSmartisanGallery();
+      this.smWinX = -this.px(126);
+      this.smWinY = this.px(10);
+      this.sceneSplit = 'design';
+      this.notify('设计场景：相册与素材缩略已左右并排，可拖进「一步」对照');
+      return;
+    }
+    this.openSmartisanExtra('notes');
+    this.smWinX = -this.px(126);
+    this.smWinY = this.px(10);
+    this.sceneSplit = 'write';
+    this.notify('写作场景：便签与笔记列表已左右并排');
+  }
+
+  private sceneForDesktopApp(key: string): string {
+    if (key === 'files' || key === 'browser') {
+      return 'code';
+    }
+    if (key === 'gallery' || key === 'camera' || key === 'video') {
+      return 'design';
+    }
+    if (key === 'notes' || key === 'mail' || key === 'mms') {
+      return 'write';
+    }
+    return '';
+  }
+
+  private sceneName(scene: string): string {
+    if (scene === 'code') {
+      return '编码工作台';
+    }
+    if (scene === 'design') {
+      return '设计工作台';
+    }
+    return scene === 'write' ? '写作工作台' : '';
+  }
+
+  private sceneCompanionWidth(): string {
+    return `${this.px(360)}`;
+  }
+
+  private sceneCompanionX(): number {
+    return this.px(300);
+  }
+
+  onSmAppChanged(): void {
+    AppStorage.setOrCreate<string>('ov_desktop_app', this.smApp);
+    this.scheduleRunningRefresh(80);
+    if (this.smApp !== this.lastSmApp) {
+      this.lastSmApp = this.smApp;
+      this.smWinW = 0;
+      this.smWinH = 0;
+      this.smMax = false;
+      this.smResizing = false;
+    }
+    if (this.smApp !== 'none') {
+      this.smWinX = this.smClampX(this.smWinX);
+      this.smWinY = this.smClampY(this.smWinY);
+    }
+    const scene = this.sceneForDesktopApp(this.smApp);
+    AppStorage.setOrCreate<string>('ov_desktop_scene', scene);
+    AppStorage.setOrCreate<string>('ov_desktop_scene_hint', scene.length > 0
+      ? `当前「${this.smHeaderTitle()}」· 建议${this.sceneName(scene)}（双窗并排）` : '');
+    if (this.smApp === 'none') {
+      this.sceneSplit = '';
+      return;
+    }
+    const keeping = (this.sceneSplit === 'code' && this.smApp === 'files')
+      || (this.sceneSplit === 'design' && this.smApp === 'gallery')
+      || (this.sceneSplit === 'write' && this.smApp === 'notes');
+    if (!keeping && this.sceneSplit.length > 0) {
+      this.sceneSplit = '';
+      this.smWinX = 0;
+      this.smWinY = 0;
+    }
+  }
+
+  private sceneCompanionTitle(): string {
+    if (this.sceneSplit === 'code') {
+      return '编码参考 · 闪念文档';
+    }
+    if (this.sceneSplit === 'design') {
+      return '设计素材 · 相册缩略';
+    }
+    return '写作参考 · 笔记列表';
+  }
+
+  @Builder
+  private sceneCompanionRow(title: string, sub: string, key: string) {
+    Column() {
+      Text(title.length > 0 ? title : '未命名')
+        .fontSize(this.px(12))
+        .fontColor(SM_INK)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+        .fontFamily(TNT_FONT_FAMILY)
+      Text(sub)
+        .fontSize(this.px(9.5))
+        .fontColor(SM_SUB)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width('100%')
+        .margin({ top: this.px(3) })
+        .fontFamily(TNT_FONT_FAMILY)
+    }
+    .width('100%')
+    .padding({ left: this.px(10), right: this.px(10), top: this.px(8), bottom: this.px(8) })
+    .borderRadius(this.px(8))
+    .onClick(() => this.openSmartisanExtra('notes'))
+  }
+
+  @Builder
+  private sceneCompanion() {
+    Column() {
+      Row() {
+        Text(this.sceneCompanionTitle())
+          .fontSize(this.px(13))
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#E6000000')
+          .fontFamily(TNT_FONT_FAMILY)
+        Blank()
+        Text('收起')
+          .fontSize(this.px(11))
+          .fontColor(SM_SUB)
+          .fontFamily(TNT_FONT_FAMILY)
+          .onClick(() => {
+            this.sceneSplit = '';
+            this.smWinX = 0;
+            this.smWinY = 0;
+            this.notify('场景窗口已收起');
+          })
+      }
+      .width('100%')
+      .height(this.px(44))
+      .padding({ left: this.px(14), right: this.px(14) })
+      .backgroundColor('#F2F2F3')
+      .border({ width: { bottom: 1 }, color: SM_LINE })
+
+      if (this.sceneSplit === 'design') {
+        Scroll() {
+          Grid() {
+            ForEach(this.galImages().slice(0, 12), (entry: DesktopFileEntry) => {
+              GridItem() {
+                Image('file://' + (entry.path === undefined ? '' : entry.path))
+                  .width('100%')
+                  .aspectRatio(1)
+                  .objectFit(ImageFit.Cover)
+              }
+            }, (entry: DesktopFileEntry) => `scene-${entry.path}`)
+          }
+          .columnsTemplate('1fr 1fr 1fr')
+          .columnsGap(this.px(3))
+          .rowsGap(this.px(3))
+          .width('100%')
+        }
+        .layoutWeight(1)
+        .scrollBar(BarState.Off)
+        .padding(this.px(10))
+      } else if (this.sceneSplit === 'write') {
+        List({ space: 0 }) {
+          ForEach(this.smNotes2.slice(0, 8), (note: SmNote) => {
+            ListItem() {
+              this.sceneCompanionRow(note.title, note.time, `scene-note-${note.id}`)
+            }
+          }, (note: SmNote) => `scene-note-${note.id}`)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding(this.px(8))
+        .scrollBar(BarState.Auto)
+      } else {
+        List({ space: 0 }) {
+          ForEach(this.notes.slice(0, 8), (note: QuickNote) => {
+            ListItem() {
+              this.sceneCompanionRow(note.aiTitle !== undefined ? note.aiTitle : note.text,
+                `${(note.tags ?? []).map((tag: string) => `#${tag}`).join(' ')} · ${this.noteTime(note.createdAt)}`,
+                `scene-capsule-${note.id}`)
+            }
+          }, (note: QuickNote) => `scene-capsule-${note.id}`)
+        }
+        .layoutWeight(1)
+        .width('100%')
+        .padding(this.px(8))
+        .scrollBar(BarState.Auto)
+      }
+
+      Row({ space: this.px(8) }) {
+        Text(this.sceneSplit === 'code' ? '打开便签' : (this.sceneSplit === 'design' ? '打开相册' : '打开文件'))
+          .fontSize(this.px(11))
+          .fontColor('#FFFFFF')
+          .padding({ left: this.px(12), right: this.px(12), top: this.px(6), bottom: this.px(6) })
+          .borderRadius(this.px(7))
+          .backgroundColor(SM_ACCENT)
+          .onClick(() => {
+            if (this.sceneSplit === 'code') {
+              this.openSmartisanExtra('notes');
+            } else if (this.sceneSplit === 'design') {
+              this.openSmartisanGallery();
+            } else {
+              this.openSmartisanFiles();
+            }
+          })
+        Blank()
+        Text('切换场景')
+          .fontSize(this.px(11))
+          .fontColor(SM_SUB)
+          .fontFamily(TNT_FONT_FAMILY)
+          .onClick(() => this.openAi())
+      }
+      .width('100%')
+      .height(this.px(46))
+      .padding({ left: this.px(14), right: this.px(14) })
+      .backgroundColor('#F2F2F3')
+      .border({ width: { top: 1 }, color: SM_LINE })
+    }
+    .width(this.sceneCompanionWidth())
+    .height(this.px(620))
+    .backgroundColor(SM_BG)
+    .borderRadius(this.px(12))
+    .border({ width: 1, color: '#33000000' })
+    .shadow({ radius: this.px(30), color: '#60000000', offsetX: 0, offsetY: this.px(16) })
+    .clip(true)
+  }
+
   private async sendAiMessage(text?: string): Promise<void> {
     const content = (text === undefined ? this.aiDraft : text).trim().slice(0, 4000);
     if (!content || this.aiBusy) {
+      return;
+    }
+    if (await this.runLocalVoiceCommand(content)) {
       return;
     }
     if (!this.aiConfig.apiKey) {
@@ -5061,7 +6647,7 @@ struct EntryView {
     }
   }
 
-  private aiRequestMessages(assistantId: number, contextPrompt: string): string {
+  private aiRequestMessages(assistantId: number, contextPrompt: string, transcript: AiWireMessage[] = []): string {
     const basePrompt = this.aiConfig.systemPrompt.trim() || CTO_SYSTEM_PROMPT;
     const systemPrompt = contextPrompt ? `${basePrompt}\n\n${contextPrompt}` : basePrompt;
     const messages: AiWireMessage[] = [{ role: 'system', content: systemPrompt }];
@@ -5070,11 +6656,13 @@ struct EntryView {
         messages.push({ role: message.role, content: message.content });
       }
     }
-    return JSON.stringify({
-      model: this.aiConfig.model,
-      messages: messages,
-      stream: this.aiConfig.stream
-    });
+    for (const message of transcript) {
+      messages.push(message);
+    }
+    const tools = this.aiToolsDisabled
+      ? ''
+      : `,"tools":${AI_TOOLS_JSON},"tool_choice":"auto"`;
+    return `{"model":${JSON.stringify(this.aiConfig.model)},"messages":${JSON.stringify(messages)},"stream":${this.aiConfig.stream}${tools}}`;
   }
 
   private updateAiMessage(messageId: number, content: string): void {
@@ -5100,7 +6688,8 @@ struct EntryView {
     }
   }
 
-  private async requestAiStream(requestId: number, assistantId: number, contextPrompt: string): Promise<void> {
+  private async requestAiStream(requestId: number, assistantId: number, contextPrompt: string,
+    transcript: AiWireMessage[] = [], round: number = 0): Promise<void> {
     if (!this.validateAiBaseUrl()) {
       this.failAiRequest(requestId, assistantId);
       return;
@@ -5112,6 +6701,8 @@ struct EntryView {
     let raw = '';
     let settled = false;
     let received = false;
+    let assistantText = '';
+    const toolFragments: AiToolCallRequest[] = [];
     const onData = (data: ArrayBuffer): void => {
       if (requestId !== this.aiRequestId || settled) {
         return;
@@ -5131,12 +6722,33 @@ struct EntryView {
         if (payload && payload !== '[DONE]') {
           try {
             const chunk = JSON.parse(payload) as AiStreamChunk;
-            const delta = chunk.choices?.[0]?.delta?.content;
-            if (delta) {
+            const delta = chunk.choices?.[0]?.delta;
+            const text = delta?.content;
+            if (text) {
               received = true;
-              const current = this.aiMessages.find((message) => message.id === assistantId);
-              if (current) {
-                this.updateAiMessage(assistantId, current.content + delta);
+              assistantText += text;
+              this.appendAiMessageText(assistantId, text);
+            }
+            const fragments = delta?.tool_calls;
+            if (fragments) {
+              for (const fragment of fragments) {
+                const index = typeof fragment.index === 'number' && fragment.index >= 0 ? fragment.index : 0;
+                while (toolFragments.length <= index) {
+                  toolFragments.push({ id: '', name: '', arguments: '' });
+                }
+                const acc = toolFragments[index];
+                if (fragment.id) {
+                  acc.id = fragment.id;
+                }
+                const fn = fragment.function;
+                if (fn) {
+                  if (fn.name) {
+                    acc.name = fn.name;
+                  }
+                  if (fn.arguments) {
+                    acc.arguments += fn.arguments;
+                  }
+                }
               }
             }
           } catch (error) {
@@ -5158,8 +6770,16 @@ struct EntryView {
         return;
       }
       this.aiRequest = undefined;
-      this.aiBusy = false;
       if (message) {
+        if (!this.aiToolsDisabled && /HTTP 4\d\d/.test(message) && /tool|function/i.test(raw)) {
+          this.aiToolsDisabled = true;
+          this.aiError = '';
+          this.requestAiStream(requestId, assistantId, contextPrompt, transcript, round).catch(() => {
+            this.failAiRequest(requestId, assistantId);
+          });
+          return;
+        }
+        this.aiBusy = false;
         const failedMessage = this.aiMessages.find((item) => item.id === assistantId);
         if (failedMessage && !failedMessage.content) {
           this.updateAiMessage(assistantId, '请求失败，请重试');
@@ -5167,6 +6787,18 @@ struct EntryView {
         this.aiError = message;
         return;
       }
+      const calls = toolFragments.filter((item) => item.name.length > 0);
+      if (calls.length > 0) {
+        this.continueAiToolRound(requestId, assistantId, contextPrompt, transcript, round, assistantText, calls)
+          .catch((error: BusinessError) => {
+            if (requestId === this.aiRequestId) {
+              this.aiBusy = false;
+              this.aiError = `工具调用失败：${error.message || '未知错误'}`;
+            }
+          });
+        return;
+      }
+      this.aiBusy = false;
       if (!received) {
         const reply = this.aiMessages.find((item) => item.id === assistantId)?.content || '';
         this.aiError = reply ? '' : 'AI 没有返回内容';
@@ -5185,7 +6817,7 @@ struct EntryView {
           'Accept': 'text/event-stream',
           'Authorization': `Bearer ${this.aiConfig.apiKey}`
         },
-        extraData: this.aiRequestMessages(assistantId, contextPrompt)
+        extraData: this.aiRequestMessages(assistantId, contextPrompt, transcript)
       });
       if (responseCode < 200 || responseCode >= 300) {
         finish(`AI 服务返回 HTTP ${responseCode}${raw ? `：${raw.slice(0, 180)}` : ''}`);
@@ -5195,13 +6827,315 @@ struct EntryView {
     }
   }
 
-  private async requestAiCompletion(requestId: number, assistantId: number, contextPrompt: string): Promise<void> {
+  private appendAiMessageText(messageId: number, text: string): void {
+    const current = this.aiMessages.find((message) => message.id === messageId);
+    if (current) {
+      this.updateAiMessage(messageId, current.content + text);
+    }
+  }
+
+  private aiToolArgsPreview(args: string): string {
+    const compact = args.replace(/\s+/g, ' ').trim();
+    return compact.length > 160 ? `${compact.slice(0, 160)}…` : (compact || '无参数');
+  }
+
+  private async continueAiToolRound(requestId: number, assistantId: number, contextPrompt: string,
+    transcript: AiWireMessage[], round: number, assistantText: string, calls: AiToolCallRequest[]): Promise<void> {
+    if (round >= AI_TOOL_ROUND_LIMIT) {
+      this.appendAiMessageText(assistantId, '\n[工具] 已达到本轮工具调用上限，停止继续调用。');
+      this.aiBusy = false;
+      return;
+    }
+    const wireCalls: AiToolCall[] = [];
+    const results: AiWireMessage[] = [];
+    for (let i = 0; i < calls.length; i++) {
+      if (requestId !== this.aiRequestId) {
+        return;
+      }
+      const call = calls[i];
+      const callId = call.id.length > 0 ? call.id : `call_${Date.now()}_${i}`;
+      this.appendAiMessageText(assistantId, `\n[工具] ${call.name} · ${this.aiToolArgsPreview(call.arguments)}`);
+      const outcome = await this.executeAiToolCall(call.name, call.arguments);
+      if (requestId !== this.aiRequestId) {
+        return;
+      }
+      this.appendAiMessageText(assistantId, `\n[结果] ${outcome.display}`);
+      wireCalls.push({ id: callId, type: 'function', function: { name: call.name, arguments: call.arguments } });
+      results.push({ role: 'tool', tool_call_id: callId, content: outcome.content });
+    }
+    const assistantWire: AiWireMessage = { role: 'assistant', content: assistantText, tool_calls: wireCalls };
+    const nextTranscript = transcript.concat([assistantWire]).concat(results);
+    this.appendAiMessageText(assistantId, '\n\n');
+    if (this.aiConfig.stream) {
+      await this.requestAiStream(requestId, assistantId, contextPrompt, nextTranscript, round + 1);
+    } else {
+      await this.requestAiCompletion(requestId, assistantId, contextPrompt, nextTranscript, round + 1);
+    }
+  }
+
+  private async executeAiToolCall(name: string, argsJson: string): Promise<AiToolResult> {
+    let args: AiToolArguments = {};
+    try {
+      if (argsJson.trim().length > 0) {
+        args = JSON.parse(argsJson) as AiToolArguments;
+      }
+    } catch (error) {
+      return this.aiToolFailure(`参数不是合法 JSON：${argsJson.slice(0, 200)}`);
+    }
+    if (name === 'execute_cmd') {
+      return await this.aiToolExecuteCmd(args.command || '');
+    }
+    if (name === 'read_window') {
+      return this.aiToolReadWindow();
+    }
+    if (name === 'write_file') {
+      return this.aiToolWriteFile(args.path || '', args.content || '', args.append === true);
+    }
+    return this.aiToolFailure(`未知工具：${name}`);
+  }
+
+  private aiToolFailure(text: string): AiToolResult {
+    return { ok: false, content: text, display: text };
+  }
+
+  private decodeToolOutput(data: Uint8Array): string {
+    try {
+      const decoder = util.TextDecoder.create('utf-8', { ignoreBOM: true });
+      return decoder.decodeWithStream(data, { stream: false });
+    } catch (error) {
+      return '';
+    }
+  }
+
+  private async aiToolExecuteCmd(rawCommand: string): Promise<AiToolResult> {
+    const command = rawCommand.trim().slice(0, 2000);
+    if (command.length === 0) {
+      return this.aiToolFailure('命令为空');
+    }
+    const desktop = this.runDesktopToolCommand(command);
+    if (desktop) {
+      return desktop;
+    }
+    if (this.aiConfig.permissionMode !== 'full') {
+      if (/[;&|><`$(){}\n]/.test(command)) {
+        return this.aiToolFailure('工作区模式禁止串联、重定向或子命令；切换完全访问模式后可执行');
+      }
+      const head = command.split(/\s+/)[0];
+      if (!this.aiToolSafeCommands.includes(head)) {
+        return this.aiToolFailure(
+          `工作区模式只允许只读命令（${this.aiToolSafeCommands.join(' / ')}）与桌面指令；切换完全访问模式后可执行任意命令`);
+      }
+    }
+    try {
+      const child = process.runCmd(command, { timeout: 15000, maxBuffer: 256 * 1024 });
+      const exitCode = await child.wait();
+      const stdout = this.decodeToolOutput(await child.getOutput());
+      const stderr = this.decodeToolOutput(await child.getErrorOutput());
+      child.close();
+      const content = JSON.stringify({
+        command: command,
+        exitCode: exitCode,
+        stdout: stdout.slice(0, 4000),
+        stderr: stderr.slice(0, 1500)
+      });
+      const firstLine = (stdout.trim() || stderr.trim()).split('\n')[0].slice(0, 80);
+      const display = `exit ${exitCode}${firstLine ? ` · ${firstLine}` : ' · 无输出'}`;
+      return { ok: exitCode === 0, content: content, display: display };
+    } catch (error) {
+      const fallback = this.runDesktopToolCommand(command) || this.runBuiltinFsCommand(command);
+      if (fallback) {
+        return fallback;
+      }
+      return this.aiToolFailure(`命令执行失败：${(error as BusinessError).message || '系统拒绝执行'}`);
+    }
+  }
+
+  private runDesktopToolCommand(command: string): AiToolResult | undefined {
+    const tokens = command.split(/\s+/);
+    const verb = tokens[0].toLowerCase();
+    if (verb === 'open' && tokens.length > 1) {
+      const target = tokens.slice(1).join(' ');
+      const key = TntAiCore.findApp(target) || target;
+      if (this.openAppByKey(key)) {
+        return { ok: true, content: `已打开 ${key}`, display: `已打开 ${key}` };
+      }
+      return this.aiToolFailure(`未找到应用：${target}`);
+    }
+    if (verb === 'close') {
+      this.smApp = 'none';
+      this.sceneSplit = '';
+      return { ok: true, content: '已收起当前窗口', display: '已收起当前窗口' };
+    }
+    if (verb === 'note' && tokens.length > 1) {
+      const text = command.slice(command.indexOf('note') + 4).trim();
+      this.addCapsuleNote(text);
+      return { ok: true, content: `已收进闪念胶囊：${text.slice(0, 120)}`, display: '已收进闪念胶囊' };
+    }
+    if (verb === 'scene' && tokens.length > 1) {
+      this.applyScene(tokens[1]);
+      return { ok: true, content: `已套用场景：${tokens[1]}`, display: `已套用场景 ${tokens[1]}` };
+    }
+    return undefined;
+  }
+
+  private runBuiltinFsCommand(command: string): AiToolResult | undefined {
+    const tokens = command.split(/\s+/);
+    const verb = tokens[0].toLowerCase();
+    if (verb === 'pwd') {
+      const root = this.aiWorkspaceRoot();
+      return { ok: true, content: root, display: root };
+    }
+    if (verb === 'uname') {
+      const text = `${this.sysVersionText()} x86_64`;
+      return { ok: true, content: text, display: text };
+    }
+    if (verb === 'date') {
+      const text = new Date().toString();
+      return { ok: true, content: text, display: text };
+    }
+    if (verb === 'ls') {
+      const root = this.aiWorkspaceRoot();
+      const target = tokens.length > 1
+        ? this.aiNormalizePath(tokens[1].startsWith('/') ? tokens[1] : `${root}/${tokens[1]}`)
+        : root;
+      if (!target) {
+        return this.aiToolFailure('路径非法');
+      }
+      try {
+        const names = fs.listFileSync(target);
+        const lines = names.slice(0, 200).map((name) => {
+          try {
+            const stat = fs.statSync(`${target}/${name}`);
+            return `${stat.isDirectory() ? 'd' : '-'} ${stat.size}\t${name}`;
+          } catch (error) {
+            return `? 0\t${name}`;
+          }
+        });
+        const text = lines.join('\n') || '（空目录）';
+        return { ok: true, content: text, display: `${target} · ${names.length} 项` };
+      } catch (error) {
+        return this.aiToolFailure(`无法列出目录：${(error as BusinessError).message || target}`);
+      }
+    }
+    if (verb === 'cat' && tokens.length > 1) {
+      const target = this.aiNormalizePath(tokens[1].startsWith('/') ? tokens[1] : `${this.aiWorkspaceRoot()}/${tokens[1]}`);
+      if (!target) {
+        return this.aiToolFailure('路径非法');
+      }
+      const text = this.readTextSafe(target);
+      if (!text) {
+        return this.aiToolFailure(`无法读取文件：${target}`);
+      }
+      return { ok: true, content: text.slice(0, 16000), display: `${target} · ${text.length} 字符` };
+    }
+    return undefined;
+  }
+
+  private aiToolReadWindow(): AiToolResult {
+    let model = '';
+    try {
+      model = `${deviceInfo.productModel}`;
+    } catch (error) {
+      model = '';
+    }
+    const latest = this.notes.length > 0 ? this.notes[0].text.slice(0, 160) : '';
+    const snapshot: AiWindowSnapshot = {
+      mainApp: this.smApp,
+      scene: this.sceneSplit || 'none',
+      sceneHint: AppStorage.get<string>('ov_desktop_scene_hint') || '',
+      oneStepOpen: this.oneStepOpen,
+      aiPanelOpen: this.aiOpen,
+      capsuleNotes: this.notes.length,
+      latestCapsule: latest,
+      windowX: Math.round(this.smWinX),
+      windowY: Math.round(this.smWinY),
+      system: `${this.sysVersionText()}${model ? ` · ${model}` : ''}`
+    };
+    return {
+      ok: true,
+      content: JSON.stringify(snapshot),
+      display: `主窗口 ${this.smApp} · 场景 ${this.sceneSplit || '无'} · 胶囊 ${this.notes.length} 条`
+    };
+  }
+
+  private aiWorkspaceRoot(): string {
+    const configured = this.aiConfig.workspacePath.trim().replace(/\/+$/, '');
+    if (configured.length > 0) {
+      try {
+        if (fs.accessSync(configured)) {
+          return configured;
+        }
+      } catch (error) {
+      }
+    }
+    return getContext(this).filesDir;
+  }
+
+  private aiNormalizePath(path: string): string {
+    const stack: string[] = [];
+    for (const part of path.split('/')) {
+      if (part.length === 0 || part === '.') {
+        continue;
+      }
+      if (part === '..') {
+        if (stack.length === 0) {
+          return '';
+        }
+        stack.pop();
+      } else {
+        stack.push(part);
+      }
+    }
+    return stack.length === 0 ? '/' : `/${stack.join('/')}`;
+  }
+
+  private aiToolWriteFile(rawPath: string, content: string, append: boolean): AiToolResult {
+    const path = rawPath.trim();
+    if (path.length === 0) {
+      return this.aiToolFailure('路径为空');
+    }
+    if (content.length > 200000) {
+      return this.aiToolFailure('内容过大（上限 200KB）');
+    }
+    const root = this.aiWorkspaceRoot();
+    const resolved = this.aiNormalizePath(path.startsWith('/') ? path : `${root}/${path}`);
+    if (!resolved) {
+      return this.aiToolFailure('路径包含越界片段');
+    }
+    if (this.aiConfig.permissionMode !== 'full' && resolved !== root && !resolved.startsWith(`${root}/`)) {
+      return this.aiToolFailure(`工作区模式只允许写入 ${root} 内；切换完全访问模式后可写任意路径`);
+    }
+    const slash = resolved.lastIndexOf('/');
+    const dir = slash > 0 ? resolved.slice(0, slash) : '';
+    try {
+      if (dir.length > 0 && !fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+      const flags = fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE |
+        (append ? fs.OpenMode.APPEND : fs.OpenMode.TRUNC);
+      const file = fs.openSync(resolved, flags);
+      fs.writeSync(file.fd, content);
+      fs.closeSync(file);
+      const size = fs.statSync(resolved).size;
+      return {
+        ok: true,
+        content: JSON.stringify({ path: resolved, bytes: size, append: append }),
+        display: `写入 ${resolved} · ${size} 字节`
+      };
+    } catch (error) {
+      return this.aiToolFailure(`写入失败：${(error as BusinessError).message || resolved}`);
+    }
+  }
+
+  private async requestAiCompletion(requestId: number, assistantId: number, contextPrompt: string,
+    transcript: AiWireMessage[] = [], round: number = 0): Promise<void> {
     if (!this.validateAiBaseUrl()) {
       this.failAiRequest(requestId, assistantId);
       return;
     }
     const request = http.createHttp();
     this.aiRequest = request;
+    let continuing = false;
     try {
       const response = await request.request(`${this.aiRoot()}/chat/completions`, {
         method: http.RequestMethod.POST,
@@ -5209,7 +7143,7 @@ struct EntryView {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${this.aiConfig.apiKey}`
         },
-        extraData: this.aiRequestMessages(assistantId, contextPrompt),
+        extraData: this.aiRequestMessages(assistantId, contextPrompt, transcript),
         expectDataType: http.HttpDataType.STRING
       });
       if (requestId !== this.aiRequestId) {
@@ -5220,8 +7154,29 @@ struct EntryView {
       }
       const result = typeof response.result === 'string' ? response.result : JSON.stringify(response.result);
       const chunk = JSON.parse(result) as AiStreamChunk;
-      const content = chunk.choices?.[0]?.message?.content || '';
-      this.updateAiMessage(assistantId, content);
+      const message = chunk.choices?.[0]?.message;
+      const content = message?.content || '';
+      const calls: AiToolCallRequest[] = [];
+      for (const call of message?.tool_calls || []) {
+        calls.push({
+          id: call.id || '',
+          name: call.function?.name || '',
+          arguments: call.function?.arguments || ''
+        });
+      }
+      if (content) {
+        if (round === 0) {
+          this.updateAiMessage(assistantId, content);
+        } else {
+          this.appendAiMessageText(assistantId, content);
+        }
+      }
+      const validCalls = calls.filter((call) => call.name.length > 0);
+      if (validCalls.length > 0) {
+        continuing = true;
+        await this.continueAiToolRound(requestId, assistantId, contextPrompt, transcript, round, content, validCalls);
+        return;
+      }
       if (!content) {
         this.aiError = 'AI 没有返回内容';
       } else if (this.aiConfig.voiceReply) {
@@ -5231,7 +7186,9 @@ struct EntryView {
       request.destroy();
       if (requestId === this.aiRequestId) {
         this.aiRequest = undefined;
-        this.aiBusy = false;
+        if (!continuing) {
+          this.aiBusy = false;
+        }
       }
     }
   }
@@ -5572,6 +7529,7 @@ struct EntryView {
       return;
     }
     const now = new Date().toISOString();
+    const insight = TntAiCore.insight(text);
     if (this.editingNoteId !== undefined) {
       this.notes = this.notes.map((note) => {
         if (note.id === this.editingNoteId) {
@@ -5579,6 +7537,12 @@ struct EntryView {
           updated.text = text;
           updated.updatedAt = now;
           updated.category = this.noteCategory;
+          updated.tags = insight.tags;
+          updated.aiTitle = insight.title;
+          updated.aiBrief = insight.brief;
+          updated.polished = insight.polished !== text ? insight.polished : undefined;
+          updated.todos = insight.todos.length > 0 ? insight.todos : undefined;
+          updated.scene = this.sceneForKey(insight.tags);
           return updated;
         }
         return note;
@@ -5592,11 +7556,17 @@ struct EntryView {
         createdAt: now,
         done: false,
         important: false,
-        category: this.noteCategory
+        category: this.noteCategory === 0 ? insight.category : this.noteCategory,
+        tags: insight.tags,
+        aiTitle: insight.title,
+        aiBrief: insight.brief,
+        polished: insight.polished !== text ? insight.polished : undefined,
+        todos: insight.todos.length > 0 ? insight.todos : undefined,
+        scene: this.sceneForKey(insight.tags)
       };
       this.notes = [note].concat(this.notes).slice(0, 100);
       this.noteFilter = 'active';
-      this.notify('闪念已收进胶囊');
+      this.notify(['闪念已收进胶囊', `AI 已归类到「${TntAiCore.CATEGORY_NAMES[note.category ?? 0]}」`].join('，'));
     }
     this.noteDraft = '';
     this.notesDirty = true;
@@ -5830,12 +7800,14 @@ struct EntryView {
         .width(size)
         .height(size)
         .objectFit(ImageFit.Contain)
+        .interpolation(ImageInterpolation.High)
         .draggable(false)
     } else if (this.icons[item.key] !== undefined && this.icons[item.key].length > 0) {
       Image(this.icons[item.key])
         .width(size)
         .height(size)
         .objectFit(ImageFit.Contain)
+        .interpolation(ImageInterpolation.High)
         .draggable(false)
     } else {
       Column() {
@@ -5873,7 +7845,7 @@ struct EntryView {
         .width('100%')
         .textAlign(TextAlign.Center)
         .margin({ top: this.px(4) })
-        .shadow({ radius: 8, color: '#99000000', offsetX: 0, offsetY: 1 })
+        .shadow({ radius: this.px(SA_SHADOW_ICON_R), color: SA_SHADOW_ICON_COLOR, offsetX: 0, offsetY: 1 })
 
       if (showPin) {
         Text(this.pins.includes(item.bundleName) ? '已固定' : '固定')
@@ -5913,6 +7885,43 @@ struct EntryView {
     return key.length > 0 && this.dockHoverKey === key;
   }
 
+  private dockAppRunning(item: DesktopApp | undefined, isAllApps: boolean): boolean {
+    if (isAllApps || item === undefined) {
+      return false;
+    }
+    if (this.smApp !== 'none' && this.smHostKey.length > 0 && this.smHostKey === item.key) {
+      return true;
+    }
+    if (this.runningKeys.indexOf(item.key) >= 0) {
+      return true;
+    }
+    if (this.smApp === 'none') {
+      return false;
+    }
+    return this.smPanelMatchesItem(item);
+  }
+
+  private smPanelMatchesItem(item: DesktopApp): boolean {
+    switch (this.smApp) {
+      case 'settings':
+        return item.bundleName === 'com.ohos.settings';
+      case 'phone':
+        return item.bundleName === 'com.ohos.callui' || this.isPhoneApp(item);
+      case 'store':
+        return this.isStoreApp(item);
+      case 'files':
+        return this.isFileManagerApp(item);
+      case 'gallery':
+        return this.isGalleryApp(item);
+      case 'handshaker':
+        return this.isHandShakerApp(item);
+      case 'none':
+        return false;
+      default:
+        return this.smExtraKind(item) === this.smApp;
+    }
+  }
+
   @Builder
   private dockCell(item: DesktopApp | undefined, isAllApps: boolean) {
     Column() {
@@ -5922,6 +7931,7 @@ struct EntryView {
             .width(this.px(TNT_ICON))
             .height(this.px(TNT_ICON))
             .objectFit(ImageFit.Contain)
+            .interpolation(ImageInterpolation.High)
         } else if (item !== undefined) {
           this.appIcon(item, this.px(TNT_ICON))
         }
@@ -5929,21 +7939,23 @@ struct EntryView {
       .width(this.px(TNT_ICON))
       .height(this.px(TNT_ICON))
       .shadow({
-        radius: this.dockCellHovered(item, isAllApps) ? this.px(11) : this.px(6),
-        color: this.dockCellHovered(item, isAllApps) ? '#38000000' : '#1F000000',
+        radius: this.dockCellHovered(item, isAllApps) ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+        color: this.dockCellHovered(item, isAllApps) ? SA_SHADOW_ICON_COLOR_HOVER : SA_SHADOW_ICON_COLOR,
         offsetX: 0,
         offsetY: this.px(2)
       })
       .animation({ duration: 140, curve: Curve.EaseOut })
+
+      Circle()
+        .width(this.px(5))
+        .height(this.px(5))
+        .fill(SA_INK_SUB)
+        .margin({ top: this.px(3) })
+        .opacity(this.dockAppRunning(item, isAllApps) ? 1 : 0)
     }
     .width(this.px(TNT_DOCK_W))
     .height(this.px(TNT_DOCK_CELL_H))
     .justifyContent(FlexAlign.Center)
-    .scale({
-      x: this.dockCellHovered(item, isAllApps) ? 1.055 : 1,
-      y: this.dockCellHovered(item, isAllApps) ? 1.055 : 1
-    })
-    .animation({ duration: 140, curve: Curve.EaseOut })
     .onHover((isHover: boolean) => {
       const key = this.dockHoverKeyFor(item, isAllApps);
       if (key.length === 0) {
@@ -5956,6 +7968,7 @@ struct EntryView {
       }
     })
     .onClick(() => {
+      hilog.info(0x0000, 'R3EDGE', 'dock cell click key=' + (item !== undefined ? item.key : 'all'));
       if (isAllApps) {
         if (this.tab === 'apps') {
           this.openWorkspace();
@@ -5964,6 +7977,7 @@ struct EntryView {
         }
       } else if (item !== undefined) {
         this.launch(item);
+        this.closeOneStep();
       }
     })
     .allowDrop([UTD.UniformDataType.PLAIN_TEXT, UTD.UniformDataType.FILE])
@@ -5991,6 +8005,7 @@ struct EntryView {
       if (event.button !== MouseButton.Right || event.action !== MouseAction.Press) {
         return;
       }
+      event.stopPropagation();
       if (!isAllApps && item !== undefined) {
         this.openAppMenuAt(item, event.windowX, event.windowY);
       } else {
@@ -5999,73 +8014,93 @@ struct EntryView {
     })
   }
 
+  private oneStepApps(): DesktopApp[] {
+    const result: DesktopApp[] = [];
+    for (const app of this.pinnedApps().concat(this.dockApps())) {
+      if (!result.some((item: DesktopApp) => item.key === app.key)) {
+        result.push(app);
+      }
+      if (result.length >= 12) {
+        break;
+      }
+    }
+    return result;
+  }
+
+  @Builder
+  private oneStepPanel() {
+    Column() {
+      Image($rawfile('sa-onestep.png'))
+        .width(this.px(18))
+        .height(this.px(18))
+        .objectFit(ImageFit.Contain)
+        .margin({ top: this.px(10), bottom: this.px(4) })
+      Scroll() {
+        Column() {
+          ForEach(this.oneStepApps(), (item: DesktopApp) => {
+            this.dockCell(item, false)
+          }, (item: DesktopApp) => item.key)
+        }
+        .width('100%')
+      }
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+      .layoutWeight(1)
+      .width('100%')
+    }
+    .width(this.px(TNT_DOCK_W + 8))
+    .height(this.screenHeight - this.px(TNT_DOCK_CELL_H) - this.px(10))
+    .borderRadius(this.px(SA_R_CARD))
+    .backgroundColor(GLASS_BG)
+    .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
+    .border({ width: 1, color: '#73FFFFFF' })
+    .shadow({ radius: this.px(SA_SHADOW_PANEL_R), color: SA_SHADOW_PANEL_COLOR, offsetX: -8, offsetY: 0 })
+    .allowDrop([UTD.UniformDataType.PLAIN_TEXT, UTD.UniformDataType.FILE])
+    .onDrop((event?: DragEvent) => {
+      void this.dropIntoCapsule(event);
+    })
+    .onAreaChange((_prev: Area, area: Area) => {
+      hilog.info(0x0000, 'R3ONE', 'panel area ' + area.width + 'x' + area.height +
+        ' pos=' + JSON.stringify(area.position));
+    })
+  }
+
   @Builder
   private bottomDock() {
-    this.dockBar(false)
+    this.dockBar()
   }
 
   @Builder
-  private topDock() {
-    this.dockBar(true)
-  }
-
-  @Builder
-  private dockBar(onTop: boolean) {
-    Stack({ alignContent: onTop ? Alignment.Top : Alignment.Bottom }) {
+  private dockBar() {
+    Stack({ alignContent: Alignment.Bottom }) {
       Row()
         .width('100%')
         .height(this.px(TNT_DOCK_CELL_H))
-        .backgroundColor(DOCK_BG)
-    .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
-        .linearGradient({
-          angle: onTop ? 0 : 180,
-          colors: [['#2EFFFFFF', 0.0], ['#00000000', 0.42]]
-        })
-        .border({
-          width: onTop ? { bottom: 1 } : { top: 1 },
-          color: '#4DFFFFFF'
-        })
         .onMouse((event: MouseEvent) => this.onDockMouse(event))
 
       Row() {
-        if (onTop) {
-          this.dockCircleCell('grid')
-          this.dockCircleCell('search')
-          this.dockCircleCell('tasks')
-          this.dockCircleCell('files')
-          this.dockCapsuleCell()
-          this.dockCell(undefined, true)
-          this.dockAiCell()
-        } else {
-          this.dockCircleCell('grid')
-          this.dockCircleCell('search')
-          this.dockCircleCell('tasks')
-          this.dockCircleCell('files')
-        }
+        this.dockRecentsCell()
+      }
+      .height(this.px(TNT_DOCK_CELL_H))
+      .position({ x: this.px(8), y: 0 })
+
+      Row() {
+        this.dockCircleCell('grid')
+        this.dockCircleCell('search')
+        this.dockCircleCell('tasks')
+        this.dockCircleCell('files')
 
         ForEach(this.dockApps(), (item: DesktopApp) => {
           this.dockCell(item, false)
         }, (item: DesktopApp) => item.key)
 
-        if (!onTop) {
-          this.dockCapsuleCell()
-          this.dockAiCell()
-        }
-      }
-      .height(this.px(TNT_DOCK_CELL_H))
-      .justifyContent(FlexAlign.Center)
-
-      Row({ space: this.px(2) }) {
-        this.dockTimeCell()
-        if (onTop) {
-          this.dockSearchCell()
-        }
-        this.dockPanelArrow()
+        this.dockCapsuleCell()
+        this.dockAiCell()
+        this.dockTrashCell()
       }
       .width('100%')
       .height(this.px(TNT_DOCK_CELL_H))
-      .padding({ right: this.px(12) })
-      .justifyContent(FlexAlign.End)
+      .justifyContent(FlexAlign.Center)
       .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
@@ -6091,9 +8126,10 @@ struct EntryView {
           .width(this.px(TNT_ICON))
           .height(this.px(TNT_ICON))
           .objectFit(ImageFit.Contain)
+          .interpolation(ImageInterpolation.High)
           .shadow({
-            radius: this.dockKeyHovered(kind) ? this.px(11) : this.px(6),
-            color: this.dockKeyHovered(kind) ? '#38000000' : '#1F000000',
+            radius: this.dockKeyHovered(kind) ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+            color: this.dockKeyHovered(kind) ? SA_SHADOW_ICON_COLOR_HOVER : SA_SHADOW_ICON_COLOR,
             offsetX: 0,
             offsetY: this.px(2)
           })
@@ -6103,9 +8139,10 @@ struct EntryView {
           .width(this.px(TNT_ICON))
           .height(this.px(TNT_ICON))
           .objectFit(ImageFit.Contain)
+          .interpolation(ImageInterpolation.High)
           .shadow({
-            radius: this.dockKeyHovered(kind) ? this.px(11) : this.px(6),
-            color: this.dockKeyHovered(kind) ? '#38000000' : '#1F000000',
+            radius: this.dockKeyHovered(kind) ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+            color: this.dockKeyHovered(kind) ? SA_SHADOW_ICON_COLOR_HOVER : SA_SHADOW_ICON_COLOR,
             offsetX: 0,
             offsetY: this.px(2)
           })
@@ -6133,13 +8170,13 @@ struct EntryView {
         .width(this.px(TNT_ICON))
         .height(this.px(TNT_ICON))
         .borderRadius(this.px(TNT_ICON / 2))
-        .backgroundColor(this.overviewOpen ? '#6FA6FF' : '#3D7BF7')
+        .backgroundColor(this.overviewOpen || this.stageRailOpen ? SA_BLUE_LINK : SA_BLUE)
         .border({ width: 1, color: '#3DFFFFFF' })
         .shadow({
-          radius: this.dockKeyHovered(kind) ? this.px(14) : this.px(10),
-          color: this.dockKeyHovered(kind) ? '#47000000' : '#4D000000',
+          radius: this.dockKeyHovered(kind) ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+          color: SA_SHADOW_ICON_COLOR,
           offsetX: 0,
-          offsetY: this.px(this.dockKeyHovered(kind) ? 4 : 3)
+          offsetY: this.px(2)
         })
         .animation({ duration: 180, curve: Curve.EaseOut })
       } else {
@@ -6148,19 +8185,25 @@ struct EntryView {
           .height(this.px(TNT_ICON))
           .objectFit(ImageFit.Contain)
           .shadow({
-            radius: this.dockKeyHovered(kind) ? this.px(11) : this.px(6),
-            color: this.dockKeyHovered(kind) ? '#38000000' : '#1F000000',
+            radius: this.dockKeyHovered(kind) ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+            color: this.dockKeyHovered(kind) ? SA_SHADOW_ICON_COLOR_HOVER : SA_SHADOW_ICON_COLOR,
             offsetX: 0,
             offsetY: this.px(2)
           })
           .animation({ duration: 140, curve: Curve.EaseOut })
       }
+      if (kind === 'files') {
+        Circle()
+          .width(this.px(5))
+          .height(this.px(5))
+          .fill(SA_INK_SUB)
+          .margin({ top: this.px(3) })
+          .opacity(this.smApp === 'files' ? 1 : 0)
+      }
     }
     .width(this.px(TNT_DOCK_W))
     .height(this.px(TNT_DOCK_CELL_H))
     .justifyContent(FlexAlign.Center)
-    .scale({ x: this.dockKeyHovered(kind) ? 1.055 : 1, y: this.dockKeyHovered(kind) ? 1.055 : 1 })
-    .animation({ duration: 140, curve: Curve.EaseOut })
     .onHover((isHover: boolean) => {
       const key = `dock-key-${kind}`;
       if (isHover) {
@@ -6170,6 +8213,7 @@ struct EntryView {
       }
     })
     .onClick(() => {
+      hilog.info(0x0000, 'R3EDGE', 'dock circle click kind=' + kind);
       if (kind === 'grid') {
         if (this.tab === 'apps') {
           this.openWorkspace();
@@ -6185,50 +8229,255 @@ struct EntryView {
       }
     })
     .gesture(LongPressGesture({ repeat: false, duration: 500 })
-      .onAction((event: GestureEvent) => this.onDockLongPress(event)))
+      .onAction((event: GestureEvent) => {
+        if (kind === 'tasks') {
+          this.toggleStageRail();
+        } else {
+          this.onDockLongPress(event);
+        }
+      }))
     .onMouse((event: MouseEvent) => this.onDockMouse(event))
   }
 
   @Builder
-  private dockSearchCell() {
+  private dockRecentsCell() {
+    Stack({ alignContent: Alignment.Center }) {
+      Circle().width(this.px(44)).height(this.px(44)).fill(SA_BLUE)
+      Circle().width(this.px(34)).height(this.px(34)).fill('#FFFFFF')
+      Circle().width(this.px(24)).height(this.px(24)).fill(SA_BLUE)
+    }
+    .width(this.px(TNT_DOCK_W))
+    .height(this.px(TNT_DOCK_CELL_H))
+    .onClick(() => {
+      this.recentsOpen = !this.recentsOpen;
+      this.buildSearchIndex();
+    })
+  }
+
+  @Builder
+  private dockTrashCell() {
     Column() {
-      Image($rawfile('tnt-key-search.png'))
-        .width(this.px(21))
-        .height(this.px(21))
+      Image($rawfile('tnt-trash.png'))
+        .width(this.px(34))
+        .height(this.px(TNT_ICON))
         .objectFit(ImageFit.Contain)
+        .shadow({
+          radius: this.dockTrashHovered() ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+          color: this.dockTrashHovered() ? SA_SHADOW_ICON_COLOR_HOVER : SA_SHADOW_ICON_COLOR,
+          offsetX: 0,
+          offsetY: this.px(2)
+        })
     }
-    .width(this.px(50))
+    .width(this.px(TNT_DOCK_W))
     .height(this.px(TNT_DOCK_CELL_H))
     .justifyContent(FlexAlign.Center)
-    .onClick(() => this.openSearch())
-    .onMouse((event: MouseEvent) => this.onDockMouse(event))
+    .onHover((isHover: boolean) => {
+      if (isHover) {
+        this.dockHoverKey = 'dock-trash';
+      } else if (this.dockHoverKey === 'dock-trash') {
+        this.dockHoverKey = '';
+      }
+    })
+    .onClick(() => {
+      this.trashOpen = !this.trashOpen;
+    })
+  }
+
+  private dockTrashHovered(): boolean {
+    return this.dockHoverKey === 'dock-trash';
   }
 
   @Builder
-  private dockPanelArrow() {
+  private recentsPanel() {
     Column() {
-      Stack() {
-        Path()
-          .commands('M6 14.4 L12 8.4 L18 14.4')
-          .stroke('#3A4048')
-          .strokeWidth(2)
-          .strokeLineCap(LineCapStyle.Round)
-          .strokeLineJoin(LineJoinStyle.Round)
-          .fill(Color.Transparent)
-          .width(this.px(24))
-          .height(this.px(24))
-          .opacity(this.controlOpen ? 0.95 : 0.72)
-          .rotate({ angle: this.controlOpen ? 180 : 0 })
-          .animation({ duration: 220, curve: Curve.EaseOut })
+      Row() {
+        Text('最近应用').fontSize(15).fontColor('#182431').fontWeight(500)
+        Blank()
+        Text('更多').fontSize(11).fontColor('#007DFF')
+          .onClick(() => { this.recentsOpen = false; this.openOverview(); })
       }
-      .width(this.px(24))
-      .height(this.px(24))
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 6 })
+
+      ForEach(this.recentEntries(), (entry: DesktopRecent) => {
+        Row({ space: 8 }) {
+          this.appIcon(entry.app, this.px(28))
+          Text(entry.app.name).fontSize(12).fontColor('#182431')
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }
+        .width('100%')
+        .height(this.px(36))
+        .padding({ left: 12, right: 12 })
+        .onClick(() => { this.recentsOpen = false; this.resumeTask(entry); })
+      }, (entry: DesktopRecent) => entry.app.key)
+
+      Divider().margin({ left: 12, right: 12, top: 6, bottom: 6 })
+
+      Row() {
+        Text('最近文件').fontSize(15).fontColor('#182431').fontWeight(500)
+        Blank()
+        Text('更多').fontSize(11).fontColor('#007DFF')
+          .onClick(() => { this.recentsOpen = false; this.openDockFiles(); })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, bottom: 6 })
+
+      ForEach(this.dynamicFiles(), (entry: DesktopFileEntry) => {
+        Row({ space: 8 }) {
+          Text(entry.name.charAt(0).toUpperCase()).fontSize(10).fontColor('#FFFFFF')
+            .width(this.px(28)).height(this.px(28)).textAlign(TextAlign.Center)
+            .borderRadius(this.px(6)).backgroundColor('#3D7BF7')
+          Column() {
+            Text(entry.name).fontSize(12).fontColor('#182431')
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+            Text(this.fmSize(entry.size)).fontSize(9).fontColor('#99000000')
+          }
+          .alignItems(HorizontalAlign.Start)
+          .layoutWeight(1)
+        }
+        .width('100%')
+        .height(this.px(40))
+        .padding({ left: 12, right: 12 })
+        .onClick(() => { this.recentsOpen = false; this.openDockFiles(); })
+      }, (entry: DesktopFileEntry) => entry.path)
+
+      Row({ space: 8 }) {
+        Blank()
+        Text('控制中心').fontSize(11).fontColor('#182431')
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor('#FFFFFF')
+          .borderRadius(this.px(7))
+          .onClick(() => { this.recentsOpen = false; this.toggleControlPanel(); })
+        Text('设置').fontSize(11).fontColor('#182431')
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor('#FFFFFF')
+          .borderRadius(this.px(7))
+          .onClick(() => { this.recentsOpen = false; this.launchByName('设置'); })
+        Text('电源').fontSize(11).fontColor('#182431')
+          .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+          .backgroundColor('#FFFFFF')
+          .borderRadius(this.px(7))
+          .onClick(() => { this.recentsOpen = false; this.openPowerMenu(); })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 6 })
     }
-    .width(this.px(34))
-    .height(this.px(TNT_DOCK_CELL_H))
-    .justifyContent(FlexAlign.Center)
-    .onClick(() => this.toggleControlPanel())
-    .onMouse((event: MouseEvent) => this.onDockMouse(event))
+    .width(this.px(320))
+    .backgroundColor('#4DFFFFFF')
+    .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
+    .borderRadius(this.px(14))
+    .border({ width: 1, color: '#66FFFFFF' })
+    .shadow({ radius: 30, color: '#33000000', offsetX: 0, offsetY: 8 })
+    .padding({ bottom: 10 })
+  }
+
+  private trashRoot(): string {
+    return `${getContext(this).filesDir}/.Trash`;
+  }
+
+  private trashEntries(): string[] {
+    try {
+      const dir = this.trashRoot();
+      if (!fs.accessSync(dir)) {
+        return [];
+      }
+      return fs.listFileSync(dir);
+    } catch (error) {
+      return [];
+    }
+  }
+
+  private clearTrash(): void {
+    try {
+      for (const name of this.trashEntries()) {
+        const target = `${this.trashRoot()}/${name}`;
+        if (fs.statSync(target).isDirectory()) {
+          fs.rmdirSync(target);
+        } else {
+          fs.unlinkSync(target);
+        }
+      }
+    } catch (error) {
+    }
+  }
+
+  private restoreTrash(name: string): void {
+    try {
+      const source = `${this.trashRoot()}/${name}`;
+      const target = `${getContext(this).filesDir}/${name}`;
+      if (fs.accessSync(target)) {
+        return;
+      }
+      fs.renameSync(source, target);
+    } catch (error) {
+    }
+  }
+
+  @Builder
+  private trashPanel() {
+    Column() {
+      Row() {
+        Text('回收站').fontSize(15).fontColor('#182431').fontWeight(500)
+        Blank()
+        Text('清空').fontSize(11)
+          .fontColor(this.trashEntries().length > 0 ? '#D84A4A' : '#8A939E')
+          .onClick(() => {
+            if (this.trashEntries().length > 0) {
+              this.clearTrash();
+            }
+          })
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 10, bottom: 8 })
+
+      if (this.trashEntries().length === 0) {
+        Column({ space: 6 }) {
+          Path()
+            .commands('M4 7 L20 7 M9 7 L9 4 L15 4 L15 7 M6 7 L7 22 L17 22 L18 7 M10 11 L10 19 M14 11 L14 19')
+            .stroke('#7A838C')
+            .strokeWidth(1.5)
+            .fill(Color.Transparent)
+            .width(this.px(30))
+            .height(this.px(30))
+          Text('回收站为空').fontSize(12).fontColor('#5A6470')
+        }
+        .width('100%')
+        .padding({ top: 26, bottom: 30 })
+      } else {
+        ForEach(this.trashEntries(), (name: string) => {
+          Row({ space: 8 }) {
+            Text('文').fontSize(10).fontColor('#FFFFFF')
+              .width(this.px(28)).height(this.px(28)).textAlign(TextAlign.Center)
+              .borderRadius(this.px(6)).backgroundColor('#8A939E')
+            Text(name).fontSize(12).fontColor('#182431')
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+            Text('恢复').fontSize(11).fontColor('#007DFF')
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .onClick(() => this.restoreTrash(name))
+          }
+          .width('100%')
+          .height(this.px(40))
+          .padding({ left: 12, right: 12 })
+        }, (name: string) => name)
+      }
+
+      Row() {
+        Blank()
+        Text('删除的文件会移入这里，恢复后回到文件目录')
+          .fontSize(9.5)
+          .fontColor('#6B7480')
+      }
+      .width('100%')
+      .padding({ left: 12, right: 12, top: 4, bottom: 2 })
+    }
+    .width(this.px(320))
+    .backgroundColor('#4DFFFFFF')
+    .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
+    .borderRadius(this.px(14))
+    .border({ width: 1, color: '#66FFFFFF' })
+    .shadow({ radius: 30, color: '#33000000', offsetX: 0, offsetY: 8 })
+    .padding({ bottom: 10 })
   }
 
   private dockCapsuleHovered(): boolean {
@@ -6243,18 +8492,16 @@ struct EntryView {
         .height(this.px(TNT_ICON))
         .objectFit(ImageFit.Contain)
         .shadow({
-          radius: this.dockCapsuleHovered() ? this.px(11) : this.px(6),
-          color: this.dockCapsuleHovered() ? '#38000000' : '#1F000000',
+          radius: this.dockCapsuleHovered() ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+          color: this.dockCapsuleHovered() ? SA_SHADOW_ICON_COLOR_HOVER : SA_SHADOW_ICON_COLOR,
           offsetX: 0,
           offsetY: this.px(2)
         })
         .animation({ duration: 140, curve: Curve.EaseOut })
     }
-    .width(this.px(TNT_DOCK_W + 6))
+    .width(this.px(TNT_DOCK_W))
     .height(this.px(TNT_DOCK_CELL_H))
     .justifyContent(FlexAlign.Center)
-    .scale({ x: this.dockCapsuleHovered() ? 1.055 : 1, y: this.dockCapsuleHovered() ? 1.055 : 1 })
-    .animation({ duration: 140, curve: Curve.EaseOut })
     .onHover((isHover: boolean) => {
       if (isHover) {
         this.dockHoverKey = 'dock-capsule';
@@ -6262,7 +8509,7 @@ struct EntryView {
         this.dockHoverKey = '';
       }
     })
-    .onClick(() => this.openCapsuleVoice())
+    .onClick(() => { hilog.info(0x0000, 'R3EDGE', 'dock capsule click'); this.openCapsuleVoice(); })
     .allowDrop([UTD.UniformDataType.PLAIN_TEXT, UTD.UniformDataType.FILE])
     .onDrop((event?: DragEvent) => {
       void this.dropIntoCapsule(event);
@@ -6284,18 +8531,16 @@ struct EntryView {
         .height(this.px(TNT_ICON))
         .objectFit(ImageFit.Contain)
         .shadow({
-          radius: this.dockAiHovered() ? this.px(11) : this.px(6),
-          color: this.dockAiHovered() ? '#38000000' : '#1F000000',
+          radius: this.dockAiHovered() ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+          color: this.dockAiHovered() ? SA_SHADOW_ICON_COLOR_HOVER : SA_SHADOW_ICON_COLOR,
           offsetX: 0,
           offsetY: this.px(2)
         })
         .animation({ duration: 140, curve: Curve.EaseOut })
     }
-    .width(this.px(TNT_DOCK_W + 6))
+    .width(this.px(TNT_DOCK_W))
     .height(this.px(TNT_DOCK_CELL_H))
     .justifyContent(FlexAlign.Center)
-    .scale({ x: this.dockAiHovered() ? 1.055 : 1, y: this.dockAiHovered() ? 1.055 : 1 })
-    .animation({ duration: 140, curve: Curve.EaseOut })
     .onHover((isHover: boolean) => {
       if (isHover) {
         this.dockHoverKey = 'dock-ai';
@@ -6340,40 +8585,8 @@ struct EntryView {
   }
 
   @Builder
-  private dockTimeCell() {
-    Row({ space: this.px(9) }) {
-      this.batteryGlyph(this.batteryLevel, true)
-
-      Column() {
-        Text(this.clock.length > 0 ? this.clock : '00:00')
-          .fontSize(this.px(19))
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#262A2F')
-          .fontFamily(TNT_FONT_FAMILY)
-          .shadow({ radius: 3, color: '#14000000', offsetX: 0, offsetY: 1 })
-        Row({ space: this.px(5) }) {
-          Text(`${this.batteryLevel}%`)
-            .fontSize(this.px(10))
-            .fontColor('#414952')
-          Text(this.date)
-            .fontSize(this.px(10))
-            .fontColor('#5B646E')
-            .maxLines(1)
-        }
-        .margin({ top: this.px(1) })
-      }
-      .alignItems(HorizontalAlign.Start)
-    }
-    .height(this.px(TNT_DOCK_CELL_H - 10))
-    .padding({ left: this.px(16), right: this.px(6) })
-    .borderRadius(this.px(14))
-    .onClick(() => this.toggleControlPanel())
-    .onMouse((event: MouseEvent) => this.onDockMouse(event))
-  }
-
-  @Builder
   private controlGlyph(key: string) {
-    Stack() {
+    Shape() {
       if (key === 'net') {
         Path()
           .commands('M3.5 8.5 A 10.5 10.5 0 0 1 20.5 8.5')
@@ -6394,10 +8607,10 @@ struct EntryView {
           .strokeLineCap(LineCapStyle.Round)
           .fill(Color.Transparent)
         Ellipse()
-          .width(this.px(2.6))
-          .height(this.px(2.6))
+          .width((2.6))
+          .height((2.6))
           .fill('#FFFFFF')
-          .position({ x: this.px(10.7), y: this.px(17.2) })
+          .position({ x: (10.7), y: (17.2) })
       } else if (key === 'bt') {
         Path()
           .commands('M12 3 L12 21 L17.6 16.4 L6.4 7.6 M6.4 16.4 L17.6 7.6')
@@ -6442,10 +8655,10 @@ struct EntryView {
           .fill(Color.Transparent)
       } else {
         Circle()
-          .width(this.px(6.4))
-          .height(this.px(6.4))
+          .width((6.4))
+          .height((6.4))
           .fill('#FFFFFF')
-          .position({ x: this.px(8.8), y: this.px(8.8) })
+          .position({ x: (8.8), y: (8.8) })
         Path()
           .commands('M12 2.2 V5 M12 19 V21.8 M2.2 12 H5 M19 12 H21.8 M4.9 4.9 L7 7 M17 17 L19.1 19.1 M19.1 4.9 L17 7 M7 17 L4.9 19.1')
           .stroke('#FFFFFF')
@@ -6456,6 +8669,7 @@ struct EntryView {
     }
     .width(this.px(24))
     .height(this.px(24))
+    .viewPort({ x: 0, y: 0, width: 24, height: 24 })
   }
 
   @Builder
@@ -6496,7 +8710,7 @@ struct EntryView {
 
       Text(label)
         .fontSize(this.px(11))
-        .fontColor(on ? '#7A4B20' : '#565049')
+        .fontColor(on ? '#6B3F12' : PANEL_MUTED)
         .fontFamily(TNT_FONT_FAMILY)
     }
     .width(this.px(104))
@@ -6505,16 +8719,12 @@ struct EntryView {
 
   @Builder
   private controlGlyphDark(key: string) {
-    Stack() {
-      this.controlGlyphShape(key, '#544C42')
-    }
-    .width(this.px(24))
-    .height(this.px(24))
+    this.controlGlyphShape(key, '#544C42')
   }
 
   @Builder
   private controlGlyphShape(key: string, color: string) {
-    Stack() {
+    Shape() {
       if (key === 'net') {
         Path()
           .commands('M3.5 8.5 A 10.5 10.5 0 0 1 20.5 8.5')
@@ -6535,10 +8745,10 @@ struct EntryView {
           .strokeLineCap(LineCapStyle.Round)
           .fill(Color.Transparent)
         Ellipse()
-          .width(this.px(2.6))
-          .height(this.px(2.6))
+          .width((2.6))
+          .height((2.6))
           .fill(color)
-          .position({ x: this.px(10.7), y: this.px(17.2) })
+          .position({ x: (10.7), y: (17.2) })
       } else if (key === 'bt') {
         Path()
           .commands('M12 3 L12 21 L17.6 16.4 L6.4 7.6 M6.4 16.4 L17.6 7.6')
@@ -6596,10 +8806,10 @@ struct EntryView {
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
         Circle()
-          .width(this.px(4.4))
-          .height(this.px(4.4))
+          .width((4.4))
+          .height((4.4))
           .fill(color)
-          .position({ x: this.px(9.8), y: this.px(7) })
+          .position({ x: (9.8), y: (7) })
       } else if (key === 'eye') {
         Path()
           .commands('M2.5 12 C5.4 7.4 8.6 5.5 12 5.5 C15.4 5.5 18.6 7.4 21.5 12 C18.6 16.6 15.4 18.5 12 18.5 C8.6 18.5 5.4 16.6 2.5 12 Z')
@@ -6608,10 +8818,10 @@ struct EntryView {
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
         Circle()
-          .width(this.px(5.6))
-          .height(this.px(5.6))
+          .width((5.6))
+          .height((5.6))
           .fill(color)
-          .position({ x: this.px(9.2), y: this.px(9.2) })
+          .position({ x: (9.2), y: (9.2) })
       } else if (key === 'vpn') {
         Path()
           .commands('M12 2.6 L20 5.9 V11.4 C20 16.4 16.6 20 12 21.4 C7.4 20 4 16.4 4 11.4 V5.9 Z')
@@ -6659,12 +8869,12 @@ struct EntryView {
           .strokeLineJoin(LineJoinStyle.Round)
           .fill(Color.Transparent)
         Circle()
-          .width(this.px(6))
-          .height(this.px(6))
+          .width((6))
+          .height((6))
           .stroke(color)
           .strokeWidth(1.6)
           .fill(Color.Transparent)
-          .position({ x: this.px(9), y: this.px(9.7) })
+          .position({ x: (9), y: (9.7) })
       } else if (key === 'record') {
         Path()
           .commands('M12 3.6 A2.8 2.8 0 0 1 14.8 6.4 V12 A2.8 2.8 0 0 1 9.2 12 V6.4 A2.8 2.8 0 0 1 12 3.6 Z')
@@ -6686,12 +8896,12 @@ struct EntryView {
           .strokeLineCap(LineCapStyle.Round)
           .fill(Color.Transparent)
         Circle()
-          .width(this.px(6))
-          .height(this.px(6))
+          .width((6))
+          .height((6))
           .stroke(color)
           .strokeWidth(1.6)
           .fill(Color.Transparent)
-          .position({ x: this.px(9), y: this.px(9) })
+          .position({ x: (9), y: (9) })
       } else if (key === 'hotspot') {
         Path()
           .commands('M4 9.5 A 11.6 11.6 0 0 1 20 9.5 M7.4 12.8 A 7.2 7.2 0 0 1 16.6 12.8 M10.6 16 A 2.8 2.8 0 0 1 13.4 16')
@@ -6700,10 +8910,10 @@ struct EntryView {
           .strokeLineCap(LineCapStyle.Round)
           .fill(Color.Transparent)
         Circle()
-          .width(this.px(2.8))
-          .height(this.px(2.8))
+          .width((2.8))
+          .height((2.8))
           .fill(color)
-          .position({ x: this.px(10.6), y: this.px(17.6) })
+          .position({ x: (10.6), y: (17.6) })
       } else if (key === 'dark') {
         Path()
           .commands('M15.6 3.4 A 8.8 8.8 0 1 0 20.5 15.2 A 6.9 6.9 0 1 1 15.6 3.4 Z')
@@ -6713,10 +8923,10 @@ struct EntryView {
           .strokeLineJoin(LineJoinStyle.Round)
       } else {
         Circle()
-          .width(this.px(6.4))
-          .height(this.px(6.4))
+          .width((6.4))
+          .height((6.4))
           .fill(color)
-          .position({ x: this.px(8.8), y: this.px(8.8) })
+          .position({ x: (8.8), y: (8.8) })
         Path()
           .commands('M12 2.2 V5 M12 19 V21.8 M2.2 12 H5 M19 12 H21.8 M4.9 4.9 L7 7 M17 17 L19.1 19.1 M19.1 4.9 L17 7 M7 17 L4.9 19.1')
           .stroke(color)
@@ -6727,7 +8937,7 @@ struct EntryView {
     }
     .width(this.px(24))
     .height(this.px(24))
-    .alignContent(Alignment.TopStart)
+    .viewPort({ x: 0, y: 0, width: 24, height: 24 })
   }
 
   @Builder
@@ -6856,8 +9066,8 @@ struct EntryView {
 
       Slider({ value: this.sliderValue(key), min: 0, max: 100, style: SliderStyle.InSet })
         .width('100%')
-        .selectedColor('#3D7BF7')
-        .trackColor('#1F000000')
+        .selectedColor(SA_BLUE)
+        .trackColor(SA_RIPPLE)
         .blockColor(PANEL_INK)
         .trackThickness(this.px(14))
         .onChange((v: number, mode: SliderChangeMode) => {
@@ -6874,8 +9084,8 @@ struct EntryView {
     }
     .layoutWeight(1)
     .padding({ left: this.px(12), right: this.px(12), top: this.px(9), bottom: this.px(5) })
-    .borderRadius(this.px(14))
-    .backgroundColor('#0F000000')
+    .borderRadius(this.px(SA_R_ROW))
+    .backgroundColor(SA_RIPPLE)
     .alignItems(HorizontalAlign.Start)
   }
 
@@ -6933,15 +9143,15 @@ struct EntryView {
   private panelAction(label: string, action: () => void) {
     Column() {
       Text(label)
-        .fontSize(this.px(11))
+        .fontSize(this.px(SA_TEXT_CAPTION))
         .fontColor(PANEL_INK)
         .fontFamily(TNT_FONT_FAMILY)
     }
     .height(this.px(32))
     .layoutWeight(1)
     .justifyContent(FlexAlign.Center)
-    .borderRadius(this.px(11))
-    .backgroundColor('#0F000000')
+    .borderRadius(this.px(SA_R_CARD))
+    .backgroundColor(SA_RIPPLE)
     .onClick(action)
   }
 
@@ -6999,6 +9209,10 @@ struct EntryView {
               this.controlOpen = false;
               this.openWallpaperLibrary();
             })
+            this.panelAction('调度', () => {
+              this.controlOpen = false;
+              this.toggleStageRail();
+            })
             this.panelAction('收起', () => {
               this.controlOpen = false;
             })
@@ -7015,17 +9229,17 @@ struct EntryView {
     .width(this.px(368))
     .height('100%')
     .padding(this.px(16))
-    .borderRadius(this.px(22))
+    .borderRadius(this.px(SA_R_CARD))
     .backgroundColor(GLASS_BG)
-    .backdropBlur(24)
+    .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: ThemeColorMode.LIGHT })
     .border({ width: 1, color: '#66FFFFFF' })
-    .shadow({ radius: this.px(36), color: '#66000000', offsetX: this.px(-8), offsetY: this.px(14) })
+    .shadow({ radius: this.px(SA_SHADOW_PANEL_R), color: SA_SHADOW_PANEL_COLOR, offsetX: this.px(-8), offsetY: this.px(14) })
   }
 
   private calendarCells(): number[] {
     const now = new Date();
     const first = new Date(now.getFullYear(), now.getMonth(), 1);
-    const offset = (first.getDay() + 6) % 7;
+    const offset = first.getDay();
     const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
     const cells: number[] = [];
     for (let i = 0; i < offset; i++) {
@@ -7054,21 +9268,24 @@ struct EntryView {
     Column({ space: this.px(4) }) {
       Row() {
         Text(`${new Date().getFullYear()}年${new Date().getMonth() + 1}月`)
-          .fontSize(this.px(11))
+          .fontSize(this.px(SA_TEXT_CAPTION))
           .fontColor(PANEL_INK)
           .fontFamily(TNT_FONT_FAMILY)
         Blank()
         Text(['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date().getDay()])
-          .fontSize(this.px(12))
+          .fontSize(this.px(SA_TEXT_CAPTION))
           .fontWeight(FontWeight.Medium)
-          .fontColor(PANEL_INK)
+          .fontColor('#FFFFFF')
+          .padding({ left: this.px(8), right: this.px(8), top: this.px(2), bottom: this.px(2) })
+          .borderRadius(this.px(SA_R_CHIP))
+          .backgroundColor(SA_BLUE)
       }
       .width('100%')
 
       Row() {
-        ForEach(['一', '二', '三', '四', '五', '六', '日'], (label: string) => {
+        ForEach(['日', '一', '二', '三', '四', '五', '六'], (label: string) => {
           Text(label)
-            .fontSize(this.px(10))
+            .fontSize(this.px(SA_TEXT_TINY))
             .fontColor(PANEL_MUTED)
             .textAlign(TextAlign.Center)
             .width('14%')
@@ -7082,14 +9299,14 @@ struct EntryView {
             Column() {
               if (day > 0) {
                 Text(`${day}`)
-                  .fontSize(this.px(10))
-                  .fontColor(day === new Date().getDate() ? PANEL_INK : PANEL_MUTED)
+                  .fontSize(this.px(SA_TEXT_TINY))
+                  .fontColor(day === new Date().getDate() ? '#FFFFFF' : PANEL_MUTED)
                   .fontFamily(TNT_FONT_FAMILY)
                   .textAlign(TextAlign.Center)
                   .width(this.px(26))
                   .height(this.px(26))
-                  .borderRadius(this.px(13))
-                  .backgroundColor(day === new Date().getDate() ? '#3D7BF7' : Color.Transparent)
+                  .borderRadius(this.px(SA_R_CHIP))
+                  .backgroundColor(day === new Date().getDate() ? SA_BLUE : Color.Transparent)
               }
             }
             .width('14%')
@@ -7102,8 +9319,9 @@ struct EntryView {
     }
     .width('100%')
     .padding(this.px(11))
-    .borderRadius(this.px(14))
-    .backgroundColor('#0F000000')
+    .borderRadius(this.px(SA_R_ROW))
+    .backgroundColor(SA_CARD)
+    .shadow({ radius: this.px(SA_SHADOW_CARD_R), color: SA_SHADOW_CARD_COLOR, offsetX: 0, offsetY: this.px(1) })
   }
 
   private secondToggleValue(key: string): boolean {
@@ -7196,15 +9414,15 @@ struct EntryView {
         Column()
           .width('100%')
           .height('100%')
-          .borderRadius(this.px(16))
-          .backgroundColor(this.secondToggleValue(key) ? (key === 'dark' ? '#4A4E55' : '#2E4A6E') : '#0F000000')
-        this.controlGlyphShape(key, this.secondToggleValue(key) ? (key === 'dark' ? PANEL_INK : '#7FB0FF') : PANEL_MUTED)
+          .borderRadius(this.px(SA_R_ROW))
+          .backgroundColor(this.secondToggleValue(key) ? SA_BLUE : SA_CARD)
+        this.controlGlyphShape(key, this.secondToggleValue(key) ? '#FFFFFF' : PANEL_MUTED)
       }
       .width('100%')
       .height(this.px(52))
 
       Text(label)
-        .fontSize(this.px(9))
+        .fontSize(this.px(SA_TEXT_TINY))
         .fontColor(this.secondToggleValue(key) ? PANEL_INK : PANEL_MUTED)
         .fontFamily(TNT_FONT_FAMILY)
         .maxLines(1)
@@ -7240,20 +9458,20 @@ struct EntryView {
     Column({ space: this.px(8) }) {
       Row() {
         Text('通知')
-          .fontSize(this.px(12))
+          .fontSize(this.px(SA_TEXT_CAPTION))
           .fontColor(PANEL_INK)
           .fontWeight(FontWeight.Medium)
           .fontFamily(TNT_FONT_FAMILY)
         Blank()
         Text(`${this.filteredNotes().length} 条`)
-          .fontSize(this.px(9))
+          .fontSize(this.px(SA_TEXT_TINY))
           .fontColor(PANEL_FAINT)
       }
       .width('100%')
 
       if (this.filteredNotes().length === 0) {
         Text('暂无新通知')
-          .fontSize(this.px(10))
+          .fontSize(this.px(SA_TEXT_TINY))
           .fontColor(PANEL_FAINT)
           .width('100%')
           .padding({ top: this.px(6), bottom: this.px(6) })
@@ -7264,49 +9482,63 @@ struct EntryView {
               Circle()
                 .width(this.px(6))
                 .height(this.px(6))
-                .fill('#3D7BF7')
+                .fill(SA_BLUE)
               Text('闪念胶囊')
-                .fontSize(this.px(9))
+                .fontSize(this.px(SA_TEXT_TINY))
                 .fontColor(PANEL_MUTED)
               Blank()
               Text(this.noteTime(note.updatedAt || note.createdAt))
-                .fontSize(this.px(8))
+                .fontSize(this.px(SA_TEXT_TINY))
                 .fontColor(PANEL_FAINT)
             }
             .width('100%')
             Text(note.text)
-              .fontSize(this.px(10))
+              .fontSize(this.px(SA_TEXT_CAPTION))
               .fontColor(PANEL_INK)
               .maxLines(2)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
               .width('100%')
           }
           .width('100%')
-          .padding(this.px(9))
-          .borderRadius(this.px(11))
-          .backgroundColor('#0F000000')
+          .padding(this.px(10))
+          .borderRadius(this.px(SA_R_ROW))
+          .backgroundColor(SA_CARD)
+          .shadow({ radius: this.px(SA_SHADOW_CARD_R), color: SA_SHADOW_CARD_COLOR, offsetX: 0, offsetY: this.px(1) })
           .alignItems(HorizontalAlign.Start)
         }, (note: QuickNote) => `${note.id}-${note.updatedAt || note.createdAt}`)
       }
     }
     .width('100%')
-    .padding(this.px(12))
-    .borderRadius(this.px(14))
-    .backgroundColor('#12FFFFFF')
+    .padding({ top: this.px(4) })
     .alignItems(HorizontalAlign.Start)
   }
 
   private dockApps(): DesktopApp[] {
-    const pinned = this.pinnedApps().slice(0, TNT_DOCK_COUNT);
+    if (this.dockKeys.length > 0) {
+      const result: DesktopApp[] = [];
+      for (const key of this.dockKeys) {
+        const app = this.apps.find((a: DesktopApp) => a.key === key);
+        if (app !== undefined && !this.dockAppHidden(app)) {
+          result.push(app);
+        }
+      }
+      if (result.length > 0) {
+        return result;
+      }
+    }
+    const pinned = this.pinnedApps()
+      .filter((app: DesktopApp) => !this.dockAppHidden(app))
+      .slice(0, TNT_DOCK_COUNT);
     if (pinned.length >= TNT_DOCK_COUNT) {
       return pinned;
     }
     const chosen: DesktopApp[] = pinned.slice();
+    const dockLimit = 10;
     for (const app of this.apps) {
-      if (chosen.length >= TNT_DOCK_COUNT) {
+      if (chosen.length >= dockLimit) {
         break;
       }
-      if (app.bundleName === 'com.ohos.settings') {
+      if (this.dockAppHidden(app)) {
         continue;
       }
       if (!chosen.some((c: DesktopApp) => c.key === app.key)) {
@@ -7314,6 +9546,30 @@ struct EntryView {
       }
     }
     return chosen;
+  }
+
+  private dockAppHidden(app: DesktopApp): boolean {
+    const kind = this.smExtraKind(app);
+    const bundle = (app.bundleName || '').toLowerCase();
+    return DEFAULT_DOCK_HIDE.includes(kind) ||
+      DEFAULT_DOCK_HIDE_BUNDLES.some((name: string) => bundle.indexOf(name.toLowerCase()) >= 0);
+  }
+
+  private pruneDockDefaults(): void {
+    if (this.dockKeys.length > 0) {
+      const filtered = this.dockKeys.filter((key: string) => {
+        const app = this.apps.find((a: DesktopApp) => a.key === key);
+        return app === undefined ? true : !this.dockAppHidden(app);
+      });
+      if (filtered.length !== this.dockKeys.length) {
+        this.dockKeys = filtered;
+        AppStorage.setOrCreate('duo_dock_keys', filtered);
+        this.writeStateFile(DOCK_STATE_FILE, JSON.stringify(filtered));
+      }
+    }
+    if (this.readStateFile(DOCK_DEFAULTS_FILE) !== DOCK_DEFAULTS_VERSION) {
+      this.writeStateFile(DOCK_DEFAULTS_FILE, DOCK_DEFAULTS_VERSION);
+    }
   }
 
   @Builder
@@ -7441,10 +9697,10 @@ struct EntryView {
       .height(this.px(72))
       .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
       .shadow({
-        radius: this.tileHovered(item) || this.tilePressed(item) ? this.px(13) : this.px(4),
-        color: this.tileHovered(item) ? '#40000000' : (this.tilePressed(item) ? '#33000000' : '#00000000'),
+        radius: this.tileHovered(item) || this.tilePressed(item) ? this.px(SA_SHADOW_ICON_R_HOVER) : this.px(SA_SHADOW_ICON_R),
+        color: this.tileHovered(item) ? SA_SHADOW_ICON_COLOR_HOVER : (this.tilePressed(item) ? SA_SHADOW_ICON_COLOR_HOVER : '#00000000'),
         offsetX: 0,
-        offsetY: this.px(4)
+        offsetY: this.px(2)
       })
       Text(item.name)
         .fontSize(this.px(12.5))
@@ -7460,8 +9716,8 @@ struct EntryView {
     .height(this.px(116))
     .justifyContent(FlexAlign.Start)
     .scale({
-      x: this.tilePressed(item) ? 0.94 : (this.tileHovered(item) ? 1.03 : 1),
-      y: this.tilePressed(item) ? 0.94 : (this.tileHovered(item) ? 1.03 : 1)
+      x: this.tilePressed(item) ? 0.98 : 1,
+      y: this.tilePressed(item) ? 0.98 : 1
     })
     .animation({ duration: 120, curve: Curve.EaseOut })
     .onHover((isHover: boolean) => {
@@ -7507,18 +9763,15 @@ struct EntryView {
         }, (item: DesktopApp) => item.key)
       }
       .width(this.px(512))
-
-      Blank()
     }
     .width(this.px(560))
-    .height(this.px(760))
-    .borderRadius(this.px(22))
+    .borderRadius(this.px(SA_R_ROW))
     .backgroundColor('#12FFFFFF')
     .backdropBlur(16)
     .border({ width: 1, color: this.cardHoverIndex === card ? '#2EFFFFFF' : '#1AFFFFFF' })
     .shadow({
-      radius: this.cardHoverIndex === card ? this.px(30) : this.px(24),
-      color: this.cardHoverIndex === card ? '#33000000' : '#26000000',
+      radius: this.px(SA_SHADOW_PANEL_R),
+      color: SA_SHADOW_PANEL_COLOR,
       offsetX: 0,
       offsetY: this.px(this.cardHoverIndex === card ? 10 : 8)
     })
@@ -7577,6 +9830,7 @@ struct EntryView {
           this.drawerCard(2)
         }
         .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Top)
         .width('100%')
 
         Row({ space: this.px(9) }) {
@@ -7604,7 +9858,8 @@ struct EntryView {
 
   @Builder
   private overviewTile(shot: OverviewShot, index: number) {
-    Stack({ alignContent: Alignment.TopEnd }) {
+    Column({ space: this.px(7) }) {
+      Stack({ alignContent: Alignment.TopEnd }) {
       Column() {
         if (shot.pixel !== undefined) {
           Image(shot.pixel as image.PixelMap)
@@ -7622,11 +9877,11 @@ struct EntryView {
       }
       .width(this.overviewTileWidth(shot))
       .height(this.overviewTileHeight())
-      .borderRadius(this.px(10))
+      .borderRadius(this.px(SA_R_ROW))
       .clip(true)
       .backgroundColor('#1A1E24')
       .border({ width: 1, color: '#33FFFFFF' })
-      .shadow({ radius: this.px(18), color: '#66000000', offsetX: 0, offsetY: this.px(8) })
+      .shadow({ radius: this.px(SA_SHADOW_PANEL_R), color: SA_SHADOW_PANEL_COLOR, offsetX: 0, offsetY: this.px(8) })
       .justifyContent(FlexAlign.Center)
       .onClick(() => {
         this.focusOverviewMission(shot.missionId);
@@ -7654,7 +9909,18 @@ struct EntryView {
     }
     .width(this.overviewTileWidth(shot))
     .height(this.overviewTileHeight())
-    .margin({ right: this.px(18), bottom: this.px(18) })
+
+      Text(shot.label)
+        .fontSize(this.px(12))
+        .fontColor('#E8E8E8')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .width(this.overviewTileWidth(shot))
+        .textAlign(TextAlign.Center)
+        .shadow({ radius: this.px(SA_SHADOW_ICON_R), color: SA_SHADOW_ICON_COLOR, offsetX: 0, offsetY: 1 })
+    }
+    .width(this.overviewTileWidth(shot))
+    .margin({ right: this.px(18), bottom: this.px(10) })
     .transition(TransitionEffect.opacity(0)
       .combine(TransitionEffect.scale({ x: 0.9, y: 0.9 }))
       .combine(TransitionEffect.translate({ y: this.px(26) }))
@@ -7670,6 +9936,11 @@ struct EntryView {
         .backgroundColor('#5E07110C')
         .transition(r3Fade())
         .onClick(() => {
+          // A dwell-release that triggered the hot corner lands here too;
+          // ignore it so the freshly opened overview is not dismissed.
+          if (Date.now() - this.overviewOpenedAt < 700) {
+            return;
+          }
           this.closeOverview();
         })
 
@@ -7701,13 +9972,131 @@ struct EntryView {
         }
       }
       .width('84%')
-      .padding({ top: this.px(24), bottom: this.px(24), left: this.px(24), right: this.px(24) })
+      .padding({ top: this.px(24), bottom: this.px(24 + TNT_DOCK_CELL_H), left: this.px(24), right: this.px(24) })
       .justifyContent(FlexAlign.Center)
       .alignItems(HorizontalAlign.Center)
     }
     .width('100%')
     .height('100%')
     .transition(r3Fade())
+  }
+
+  @Builder
+  private stageRailCard(shot: OverviewShot, index: number) {
+    Row({ space: this.px(8) }) {
+      if (this.overviewApp(shot) !== undefined) {
+        this.appIcon(this.overviewApp(shot) as DesktopApp, this.px(28))
+      } else {
+        Column()
+          .width(this.px(28))
+          .height(this.px(28))
+          .borderRadius(this.px(6))
+          .backgroundColor('#14000000')
+      }
+      Text(shot.label)
+        .fontSize(this.px(12))
+        .fontColor(PANEL_INK)
+        .fontFamily(TNT_FONT_FAMILY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .layoutWeight(1)
+      Text('›')
+        .fontSize(this.px(14))
+        .fontColor(PANEL_MUTED)
+    }
+    .width('100%')
+    .height(this.px(44))
+    .padding({ left: this.px(8), right: this.px(8) })
+    .borderRadius(this.px(SA_R_ROW))
+    .backgroundColor('#FFFFFF')
+    .border({ width: 1, color: PANEL_LINE })
+    .shadow({ radius: this.px(SA_SHADOW_CARD_R), color: SA_SHADOW_CARD_COLOR, offsetX: 0, offsetY: this.px(2) })
+    .margin({ bottom: this.px(6) })
+    .onClick(() => {
+      void this.focusStageMission(shot.missionId);
+    })
+  }
+
+  @Builder
+  private stageRailView() {
+    Column() {
+      Row() {
+        Column({ space: this.px(2) }) {
+          Text('台前调度')
+            .fontSize(this.px(12))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(PANEL_INK)
+            .fontFamily(TNT_FONT_FAMILY)
+          Text(this.stageLoading && this.stageShots.length === 0
+            ? '正在收集窗口…'
+            : (this.stageShots.length > 0
+              ? `${this.stageShots.length} 个后台窗口`
+              : '暂无其他窗口'))
+            .fontSize(this.px(9))
+            .fontColor(PANEL_MUTED)
+            .fontFamily(TNT_FONT_FAMILY)
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+
+        Text('×')
+          .fontSize(this.px(15))
+          .fontColor(PANEL_MUTED)
+          .width(this.px(24))
+          .height(this.px(24))
+          .textAlign(TextAlign.Center)
+          .onClick(() => this.closeStageRail())
+      }
+      .width('100%')
+      .padding({ left: this.px(4), right: this.px(2), bottom: this.px(7) })
+      .alignItems(VerticalAlign.Center)
+
+      if (this.stageShots.length === 0) {
+        Row({ space: this.px(8) }) {
+          Image($rawfile('tnt-key-apps.png'))
+            .width(this.px(28))
+            .height(this.px(28))
+            .objectFit(ImageFit.Contain)
+          Text('返回桌面')
+            .fontSize(this.px(12))
+            .fontColor(PANEL_INK)
+            .fontFamily(TNT_FONT_FAMILY)
+            .layoutWeight(1)
+          Text('›')
+            .fontSize(this.px(14))
+            .fontColor(PANEL_MUTED)
+        }
+        .width('100%')
+        .height(this.px(44))
+        .padding({ left: this.px(8), right: this.px(8) })
+        .borderRadius(this.px(SA_R_ROW))
+        .backgroundColor('#FFFFFF')
+        .border({ width: 1, color: PANEL_LINE })
+        .onClick(() => {
+          this.closeStageRail();
+          this.openWorkspace();
+        })
+      } else {
+        Scroll() {
+          Column() {
+            ForEach(this.stageShots.slice(0, 6), (shot: OverviewShot, index: number) => {
+              this.stageRailCard(shot, index)
+            }, (shot: OverviewShot) => `stage-${shot.missionId}`)
+          }
+          .width('100%')
+        }
+        .scrollBar(BarState.Off)
+        .edgeEffect(EdgeEffect.Spring)
+        .constraintSize({ maxHeight: Math.max(this.px(220), this.screenHeight - this.px(220)) })
+      }
+    }
+    .width(this.px(196))
+    .padding(this.px(8))
+    .borderRadius(this.px(SA_R_CARD))
+    .backgroundColor(GLASS_BG)
+    .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
+    .border({ width: 1, color: '#66FFFFFF' })
+    .shadow({ radius: this.px(SA_SHADOW_PANEL_R), color: SA_SHADOW_PANEL_COLOR, offsetX: this.px(6), offsetY: this.px(10) })
   }
 
   @Builder
@@ -7768,9 +10157,9 @@ struct EntryView {
     .width(244)
     .height(144)
     .padding(14)
-    .borderRadius(17)
+    .borderRadius(SA_R_ROW)
     .backgroundColor('#09FFFFFF')
-    .border({ width: 1, color: index === 0 ? '#70C92A32' : PANEL_LINE })
+    .border({ width: 1, color: index === 0 ? '#59D44D44' : PANEL_LINE })
     .margin({ right: 12 })
   }
 
@@ -8084,6 +10473,31 @@ struct EntryView {
     return this.pins.includes(item.bundleName) ? '取消固定' : '固定到侧边栏';
   }
 
+  private appMenuDockLabel(): string {
+    const item = this.appMenuApp;
+    if (item === undefined) {
+      return '从程序坞移出';
+    }
+    return this.dockApps().some((a: DesktopApp) => a.key === item.key) ? '从程序坞移出' : '保留在程序坞';
+  }
+
+  private toggleDockApp(item: DesktopApp): void {
+    const base = this.dockKeys.length > 0 ?
+      this.dockKeys.slice() : this.dockApps().map((a: DesktopApp) => a.key);
+    const index = base.indexOf(item.key);
+    if (index >= 0) {
+      base.splice(index, 1);
+      this.notify(`已从程序坞移出 · ${item.name}`);
+    } else {
+      base.push(item.key);
+      this.notify(`已保留在程序坞 · ${item.name}`);
+    }
+    this.dockKeys = base;
+    AppStorage.setOrCreate<string[]>('duo_dock_keys', base);
+    this.writeStateFile(DOCK_STATE_FILE, JSON.stringify(base));
+    this.appMenuOpen = false;
+  }
+
   private appMenuPinned(): boolean {
     const item = this.appMenuApp;
     return item !== undefined && this.pins.includes(item.bundleName);
@@ -8116,6 +10530,8 @@ struct EntryView {
       }
       if (action === 'pin') {
         this.togglePinApp(item);
+      } else if (action === 'dock') {
+        this.toggleDockApp(item);
       } else if (action === 'uninstall') {
         void this.uninstallAppFromMenu(item);
       } else {
@@ -8146,6 +10562,7 @@ struct EntryView {
           .backgroundColor('#1A0A0C0F')
         this.appMenuItem('以 TNT 窗口模式打开', 'window', false)
         this.appMenuItem(this.appMenuPinLabel(), 'pin', false)
+        this.appMenuItem(this.appMenuDockLabel(), 'dock', false)
         this.appMenuItem('卸载', 'uninstall', true)
       }
       .width(this.px(220))
@@ -8248,6 +10665,7 @@ struct EntryView {
         .fontColor('#E6000000')
         .fontFamily(TNT_FONT_FAMILY)
         .maxLines(1)
+        .gesture(TapGesture({ count: 2 }).onAction(() => this.toggleSmMax()))
 
       Row() {
         Row({ space: this.px(2) }) {
@@ -8302,6 +10720,25 @@ struct EntryView {
             .margin({ right: this.px(10) })
             .onClick(() => this.addNote())
         }
+
+        Stack() {
+          Column()
+            .width(this.px(9))
+            .height(this.px(9))
+            .border({ width: this.px(1.2), color: SM_SUB })
+            .borderRadius(this.px(2))
+          if (this.smMax) {
+            Column()
+              .width(this.px(9))
+              .height(this.px(9))
+              .border({ width: this.px(1.2), color: SM_SUB })
+              .borderRadius(this.px(2))
+              .offset({ x: this.px(4), y: this.px(4) })
+          }
+        }
+        .width(this.px(48))
+        .height(this.px(48))
+        .onClick(() => this.toggleSmMax())
 
         Text('×')
           .fontSize(this.px(24))
@@ -8643,12 +11080,6 @@ struct EntryView {
         }
         .width('100%')
 
-        Text('设置的视觉规格取自 SmartisanOS 6.0 设置：60dp 行高 · 灰色线性图标 · 白色圆角分组')
-          .fontSize(this.px(9.5))
-          .fontColor('#4D000000')
-          .fontFamily(TNT_FONT_FAMILY)
-          .width('100%')
-          .textAlign(TextAlign.Center)
       }
       .width('100%')
       .padding({ left: this.px(12), right: this.px(12), top: this.px(10), bottom: this.px(24) })
@@ -9121,135 +11552,342 @@ struct EntryView {
   }
 
   @Builder
+  private smStoreIndexIcon(entry: StoreIndexEntry, size: number) {
+    if (entry.icon && entry.icon.length > 0) {
+      Image($rawfile(entry.icon))
+        .width(size)
+        .height(size)
+        .objectFit(ImageFit.Contain)
+        .interpolation(ImageInterpolation.High)
+    } else {
+      Column() {
+        Text(entry.name.substring(0, 1))
+          .fontSize(size * 0.42)
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#FFFFFF')
+          .fontFamily(TNT_FONT_FAMILY)
+      }
+      .width(size)
+      .height(size)
+      .justifyContent(FlexAlign.Center)
+      .borderRadius(size * 0.24)
+      .backgroundColor('#DE393C')
+      .shadow({ radius: size * 0.12, color: '#33000000', offsetX: 0, offsetY: 1 })
+    }
+  }
+
+  @Builder
+  private smStoreIndexRow(entry: StoreIndexEntry, last: boolean, rank: number) {
+    Column() {
+      Row({ space: this.px(10) }) {
+        if (rank > 0) {
+          Text(`${rank}`)
+            .fontSize(this.px(12))
+            .fontColor(rank <= 3 ? '#DE393C' : '#8A8D93')
+            .fontWeight(rank <= 3 ? FontWeight.Medium : FontWeight.Normal)
+            .width(this.px(18))
+            .textAlign(TextAlign.Center)
+        }
+        this.smStoreIndexIcon(entry, this.px(42))
+        Column({ space: this.px(2) }) {
+          Row({ space: this.px(6) }) {
+            Text(entry.name)
+              .fontSize(this.px(13))
+              .fontWeight(FontWeight.Medium)
+              .fontColor(SM_INK)
+              .fontFamily(TNT_FONT_FAMILY)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            Text(entry.state)
+              .fontSize(this.px(8.5))
+              .fontColor(entry.state === '内置' ? '#277A4B' : '#8A8D93')
+              .fontFamily(TNT_FONT_FAMILY)
+              .padding({ left: this.px(4), right: this.px(4), top: this.px(1), bottom: this.px(1) })
+              .borderRadius(this.px(3))
+              .backgroundColor(entry.state === '内置' ? '#14277A4B' : '#0D000000')
+          }
+          .width('100%')
+          Text(entry.summary)
+            .fontSize(this.px(9.5))
+            .fontColor('#4D515151')
+            .fontFamily(TNT_FONT_FAMILY)
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .width('100%')
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+
+        if (entry.state === '内置') {
+          Text('打开')
+            .fontSize(this.px(11))
+            .fontColor('#DE393C')
+            .fontFamily(TNT_FONT_FAMILY)
+            .height(this.px(26))
+            .padding({ left: this.px(13), right: this.px(13) })
+            .borderRadius(this.px(13))
+            .border({ width: 1, color: '#DE393C' })
+        } else {
+          Text('已收录')
+            .fontSize(this.px(10))
+            .fontColor('#A2A3A9')
+            .fontFamily(TNT_FONT_FAMILY)
+        }
+      }
+      .width('100%')
+      .height(this.px(64))
+      .padding({ left: this.px(14), right: this.px(14) })
+      .onClick(() => this.openStoreEntry(entry))
+
+      if (!last) {
+        Column()
+          .width('100%')
+          .height(1)
+          .backgroundColor(SM_LINE)
+          .margin({ left: this.px(14) })
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
+  private smStoreFeaturedCard(entry: StoreIndexEntry) {
+    Column({ space: this.px(4) }) {
+      this.smStoreIndexIcon(entry, this.px(40))
+      Text(entry.name)
+        .fontSize(this.px(11))
+        .fontColor(SM_INK)
+        .fontFamily(TNT_FONT_FAMILY)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+      Text(entry.category)
+        .fontSize(this.px(8.5))
+        .fontColor('#8A8D93')
+        .fontFamily(TNT_FONT_FAMILY)
+    }
+    .width(this.px(88))
+    .padding({ top: this.px(9), bottom: this.px(9), left: this.px(6), right: this.px(6) })
+    .backgroundColor('#FFFFFF')
+    .borderRadius(this.px(9))
+    .onClick(() => this.openStoreEntry(entry))
+  }
+
+  @Builder
+  private smStoreSearchBar() {
+    Row({ space: this.px(7) }) {
+      Image($rawfile('sm-gi-search.png'))
+        .width(this.px(15))
+        .height(this.px(15))
+        .objectFit(ImageFit.Contain)
+      if (this.storeSearchOpen) {
+        TextInput({ text: this.storeQuery, placeholder: '搜索索引源应用' })
+          .layoutWeight(1)
+          .height(this.px(26))
+          .padding(0)
+          .fontSize(this.px(11.5))
+          .fontColor('#99000000')
+          .placeholderFont({ size: this.px(11.5) })
+          .placeholderColor('#99000000')
+          .fontFamily(TNT_FONT_FAMILY)
+          .backgroundColor(Color.Transparent)
+          .onChange((value: string) => {
+            this.storeQuery = value;
+          })
+      } else {
+        Text('搜索应用')
+          .fontSize(this.px(11.5))
+          .fontColor('#99000000')
+          .fontFamily(TNT_FONT_FAMILY)
+          .layoutWeight(1)
+      }
+      if (this.storeSearchOpen || this.storeQuery.length > 0) {
+        Text('×')
+          .fontSize(this.px(15))
+          .fontColor('#99000000')
+          .fontFamily(TNT_FONT_FAMILY)
+          .width(this.px(24))
+          .textAlign(TextAlign.Center)
+          .onClick(() => {
+            this.storeSearchOpen = false;
+            this.storeQuery = '';
+          })
+      }
+    }
+    .width('100%')
+    .height(this.px(34))
+    .padding({ left: this.px(14), right: this.px(4) })
+    .borderRadius(this.px(17))
+    .backgroundColor('#FFFFFF')
+    .border({ width: 1, color: '#14000000' })
+    .onClick(() => {
+      if (!this.storeSearchOpen) {
+        this.storeSearchOpen = true;
+      }
+    })
+  }
+
+  @Builder
+  private smStoreIndexHeader() {
+    Column({ space: this.px(5) }) {
+      Row({ space: this.px(6) }) {
+        Text('索引源')
+          .fontSize(this.px(10))
+          .fontColor('#FFFFFF')
+          .fontFamily(TNT_FONT_FAMILY)
+          .padding({ left: this.px(7), right: this.px(7), top: this.px(2), bottom: this.px(2) })
+          .borderRadius(this.px(4))
+          .backgroundColor('#DE393C')
+        Text('Smartisan 应用索引')
+          .fontSize(this.px(13))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(SM_INK)
+          .fontFamily(TNT_FONT_FAMILY)
+        Blank()
+        Text(`${this.storeIndex.length} 款`)
+          .fontSize(this.px(11))
+          .fontColor(SM_SUB)
+          .fontFamily(TNT_FONT_FAMILY)
+      }
+      .width('100%')
+
+      Text(this.storeIndexSource.length > 0 ? this.storeIndexSource : '索引源加载失败，当前仅显示本机应用')
+        .fontSize(this.px(10))
+        .fontColor(SM_SUB)
+        .fontFamily(TNT_FONT_FAMILY)
+        .width('100%')
+
+      Text(`内置可打开 ${this.storeIndex.filter((entry: StoreIndexEntry) => entry.state === '内置').length} 款 · 已收录待接入 ${this.storeIndex.filter((entry: StoreIndexEntry) => entry.state !== '内置').length} 款`)
+        .fontSize(this.px(9.5))
+        .fontColor('#8A8D93')
+        .fontFamily(TNT_FONT_FAMILY)
+        .width('100%')
+    }
+    .width('100%')
+    .padding(this.px(14))
+    .borderRadius(this.px(10))
+    .backgroundColor('#FFFFFF')
+  }
+
+  @Builder
+  private smStoreIndexList(category: string, ranked: boolean) {
+    Column() {
+      ForEach(this.storeCatalog(category), (entry: StoreIndexEntry, index: number) => {
+        this.smStoreIndexRow(entry, index === this.storeCatalog(category).length - 1, ranked ? index + 1 : 0)
+      }, (entry: StoreIndexEntry) => entry.id)
+    }
+    .width('100%')
+    .backgroundColor('#FFFFFF')
+    .borderRadius(this.px(10))
+    .clip(true)
+  }
+
+  @Builder
   private smStore() {
     Column() {
       Scroll() {
         Column({ space: this.px(14) }) {
-          Row({ space: this.px(7) }) {
-            Image($rawfile('sm-gi-search.png'))
-              .width(this.px(15))
-              .height(this.px(15))
-              .objectFit(ImageFit.Contain)
-            Text('搜索应用')
-              .fontSize(this.px(11.5))
-              .fontColor('#99000000')
-              .fontFamily(TNT_FONT_FAMILY)
-          }
-          .width('100%')
-          .height(this.px(34))
-          .padding({ left: this.px(14) })
-          .borderRadius(this.px(17))
-          .backgroundColor('#FFFFFF')
-          .border({ width: 1, color: '#14000000' })
-          .onClick(() => this.notify('商店搜索尚未接入'))
+          this.smStoreSearchBar()
 
-          Column({ space: this.px(5) }) {
-            Row({ space: this.px(6) }) {
-              Text('本机目录')
-                .fontSize(this.px(10))
-                .fontColor('#FFFFFF')
-                .fontFamily(TNT_FONT_FAMILY)
-                .padding({ left: this.px(7), right: this.px(7), top: this.px(2), bottom: this.px(2) })
-                .borderRadius(this.px(4))
-                .backgroundColor('#DE393C')
-              Text('Smartisan 应用商店')
-                .fontSize(this.px(13))
-                .fontWeight(FontWeight.Medium)
-                .fontColor(SM_INK)
-                .fontFamily(TNT_FONT_FAMILY)
-            }
-            .width('100%')
-
-            Text('商店网络服务尚未接入，当前展示本机已安装应用与系统组件。')
-              .fontSize(this.px(10))
-              .fontColor(SM_SUB)
-              .fontFamily(TNT_FONT_FAMILY)
-              .width('100%')
-          }
-          .width('100%')
-          .padding(this.px(14))
-          .borderRadius(this.px(10))
-          .backgroundColor('#FFFFFF')
+          this.smStoreIndexHeader()
 
           if (this.smStoreTab === 'recommend') {
-            Text('本机应用')
+            if (this.storeQuery.length === 0 && this.storeFeatured().length > 0) {
+              Text('锤子精选')
+                .fontSize(this.px(11.5))
+                .fontColor(SM_SUB)
+                .fontFamily(TNT_FONT_FAMILY)
+                .width('100%')
+                .padding({ left: this.px(2) })
+
+              List({ space: this.px(8) }) {
+                ForEach(this.storeFeatured(), (entry: StoreIndexEntry) => {
+                  ListItem() {
+                    this.smStoreFeaturedCard(entry)
+                  }
+                }, (entry: StoreIndexEntry) => `feat-${entry.id}`)
+              }
+              .listDirection(Axis.Horizontal)
+              .height(this.px(92))
+              .scrollBar(BarState.Off)
+              .width('100%')
+            }
+
+            Text(this.storeQuery.length > 0 ? `搜索结果 · ${this.storeCatalog('全部').length} 款` : '锤子索引')
               .fontSize(this.px(11.5))
               .fontColor(SM_SUB)
               .fontFamily(TNT_FONT_FAMILY)
               .width('100%')
               .padding({ left: this.px(2) })
 
-            Column() {
-              ForEach(this.storeAppList(), (item: DesktopApp, index: number) => {
-                this.smStoreRow(item, index === this.storeAppList().length - 1)
-              }, (item: DesktopApp) => item.key)
+            if (this.storeCatalog('全部').length > 0) {
+              this.smStoreIndexList('全部', false)
+            } else {
+              Column() {
+                Text('索引源中没有匹配的应用')
+                  .fontSize(this.px(10))
+                  .fontColor(SM_SUB)
+                  .fontFamily(TNT_FONT_FAMILY)
+              }
+              .width('100%')
+              .height(this.px(120))
+              .justifyContent(FlexAlign.Center)
+              .backgroundColor('#FFFFFF')
+              .borderRadius(this.px(10))
             }
-            .width('100%')
-            .backgroundColor('#FFFFFF')
-            .borderRadius(this.px(10))
-            .clip(true)
-          } else if (this.smStoreTab === 'rank') {
-            Column({ space: this.px(8) }) {
-              Text('排行榜')
-                .fontSize(this.px(13))
-                .fontColor(SM_INK)
-                .fontFamily(TNT_FONT_FAMILY)
-              Text('排行榜需要应用商店网络服务，当前设备未接入商店服务器。')
-                .fontSize(this.px(10))
+
+            if (this.storeLocalApps().length > 0) {
+              Text('其他本机应用')
+                .fontSize(this.px(11.5))
                 .fontColor(SM_SUB)
                 .fontFamily(TNT_FONT_FAMILY)
-                .textAlign(TextAlign.Center)
-            }
-            .width('100%')
-            .height(this.px(180))
-            .justifyContent(FlexAlign.Center)
-            .backgroundColor('#FFFFFF')
-            .borderRadius(this.px(10))
-          } else {
-            Column() {
-              Row() {
-                Text('系统应用')
-                  .fontSize(this.px(13))
-                  .fontColor(SM_INK)
-                  .fontFamily(TNT_FONT_FAMILY)
-                  .layoutWeight(1)
-                Text(`${this.storeAppList().filter((app: DesktopApp) => app.system).length} 个`)
-                  .fontSize(this.px(11))
-                  .fontColor(SM_SUB)
-                  .fontFamily(TNT_FONT_FAMILY)
-              }
-              .width('100%')
-              .height(this.px(60))
-              .padding({ left: this.px(14), right: this.px(14) })
-              .border({ width: { bottom: 1 }, color: SM_LINE })
+                .width('100%')
+                .padding({ left: this.px(2) })
 
-              Row() {
-                Text('用户应用')
-                  .fontSize(this.px(13))
-                  .fontColor(SM_INK)
-                  .fontFamily(TNT_FONT_FAMILY)
-                  .layoutWeight(1)
-                Text(`${this.storeAppList().filter((app: DesktopApp) => !app.system).length} 个`)
-                  .fontSize(this.px(11))
-                  .fontColor(SM_SUB)
-                  .fontFamily(TNT_FONT_FAMILY)
+              Column() {
+                ForEach(this.storeLocalApps(), (item: DesktopApp, index: number) => {
+                  this.smStoreRow(item, index === this.storeLocalApps().length - 1)
+                }, (item: DesktopApp) => item.key)
               }
               .width('100%')
-              .height(this.px(60))
-              .padding({ left: this.px(14), right: this.px(14) })
+              .backgroundColor('#FFFFFF')
+              .borderRadius(this.px(10))
+              .clip(true)
             }
+          } else if (this.smStoreTab === 'rank') {
+            Text('锤子经典榜')
+              .fontSize(this.px(11.5))
+              .fontColor(SM_SUB)
+              .fontFamily(TNT_FONT_FAMILY)
+              .width('100%')
+              .padding({ left: this.px(2) })
+
+            this.smStoreIndexList('全部', true)
+          } else {
+            Scroll() {
+              Row({ space: this.px(7) }) {
+                ForEach(this.storeCategories(), (category: string) => {
+                  Text(category)
+                    .fontSize(this.px(10.5))
+                    .fontColor(this.storeCategory === category ? '#FFFFFF' : '#5C5F66')
+                    .fontFamily(TNT_FONT_FAMILY)
+                    .padding({ left: this.px(10), right: this.px(10), top: this.px(4), bottom: this.px(4) })
+                    .borderRadius(this.px(11))
+                    .backgroundColor(this.storeCategory === category ? '#DE393C' : '#FFFFFF')
+                    .onClick(() => {
+                      this.storeCategory = category;
+                    })
+                }, (category: string) => `cat-${category}`)
+              }
+              .padding({ left: this.px(1), right: this.px(1) })
+            }
+            .scrollable(ScrollDirection.Horizontal)
+            .scrollBar(BarState.Off)
             .width('100%')
-            .backgroundColor('#FFFFFF')
-            .borderRadius(this.px(10))
-            .clip(true)
+
+            this.smStoreIndexList(this.storeCategory, false)
           }
 
-          Text('商店界面配色取自 AppStoreSmartisan.apk：标题栏 #D03A34 · 选中页签 #DE393C')
-            .fontSize(this.px(9.5))
-            .fontColor('#4D000000')
-            .fontFamily(TNT_FONT_FAMILY)
-            .width('100%')
-            .textAlign(TextAlign.Center)
         }
         .width('100%')
         .padding({ left: this.px(12), right: this.px(12), top: this.px(10), bottom: this.px(20) })
@@ -9335,17 +11973,28 @@ struct EntryView {
           this.smPhone()
         }
       }
+      if (!this.smMax) {
+        Column()
+          .width(this.px(10))
+          .height(this.px(10))
+          .border({
+            width: { right: 1.2, bottom: 1.2 },
+            color: '#55000000'
+          })
+          .position({ x: this.smWidth() - this.px(20), y: this.smHeight() - this.px(20) })
+          .hitTestBehavior(HitTestMode.None)
+      }
     }
     .width(this.smWindowWidth())
     .height(this.smWindowHeight())
     .backgroundColor(this.smApp === 'store' ? '#FAFAFA'
       : ((this.smApp === 'camera' || this.smApp === 'video') ? '#0D0D0D'
         : (this.smApp === 'files' ? '#F4F4F4' : SM_BG)))
-    .borderRadius(this.px(12))
+    .borderRadius(this.px(SA_R_ROW))
     .border({ width: 1, color: '#33000000' })
     .shadow({
-      radius: this.px(36 + this.winLift(this.smDragging, this.smHover)),
-      color: this.smDragging ? '#8A000000' : '#70000000',
+      radius: this.px(SA_SHADOW_PANEL_R + this.winLift(this.smDragging, this.smHover)),
+      color: this.smDragging ? '#66000000' : '#4D000000',
       offsetX: 0,
       offsetY: this.px(this.smDragging ? 28 : 20)
     })
@@ -9354,48 +12003,335 @@ struct EntryView {
     .onHover((isHover: boolean) => {
       this.smHover = isHover;
     })
-    .gesture(PanGesture({ fingers: 1, direction: PanDirection.All, distance: 6 })
-      .onActionStart((event: GestureEvent) => {
-        const fingers = event.fingerList;
-        const localY = fingers !== undefined && fingers.length > 0 ? fingers[0].localY : -1;
-        if (localY >= 0 && localY <= this.px(52)) {
-          this.smDragX0 = this.smWinX;
-          this.smDragY0 = this.smWinY;
-          this.smDragging = true;
-        }
-      })
-      .onActionUpdate((event: GestureEvent) => {
-        if (!this.smDragging) {
-          return;
-        }
-        this.smWinX = this.winClampX(this.smDragX0 + event.offsetX);
-        this.smWinY = this.winClampY(this.smDragY0 + event.offsetY);
-      })
-      .onActionEnd(() => {
-        this.smDragging = false;
-      })
-      .onActionCancel(() => {
-        this.smDragging = false;
-      }))
+    .onTouch((event: TouchEvent) => {
+      this.handleSmWindowTouch(event);
+    })
     .clip(true)
   }
 
   @Builder
   private smFilesPage() {
-    Column() {
-      this.fmToolbar()
-      Row() {
-        this.fmSidebar()
-        this.fmContent()
+    Stack({ alignContent: Alignment.TopEnd }) {
+      Column() {
+        this.fmToolbar()
+        Row() {
+          this.fmSidebar()
+          this.fmContent()
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Top)
+        this.fmStatusBar()
       }
       .width('100%')
-      .layoutWeight(1)
-      .alignItems(VerticalAlign.Top)
-      this.fmStatusBar()
+      .height('100%')
+      .backgroundColor('#F4F4F4')
+
+      if (this.fmAiOpen) {
+        Column() {
+          this.fmAiMenu()
+        }
+        .margin({ top: this.px(60), right: this.px(8) })
+      }
     }
     .width('100%')
     .height('100%')
-    .backgroundColor('#F4F4F4')
+  }
+
+  @Builder
+  private fmAiMenu() {
+    Column({ space: this.px(2) }) {
+      Row() {
+        Text('文件 AI')
+          .fontSize(this.px(12))
+          .fontWeight(FontWeight.Medium)
+          .fontColor('#2E2E2E')
+        Blank()
+        Text('×')
+          .fontSize(this.px(15))
+          .fontColor('#9B9B9B')
+          .onClick(() => { this.fmAiOpen = false; })
+      }
+      .width('100%')
+      .padding({ left: this.px(12), right: this.px(12), bottom: this.px(6) })
+
+      this.fmAiAction('批量智能重命名', 'rename')
+      this.fmAiAction('文档自动摘要', 'summarize')
+      this.fmAiAction('代码文件加注释', 'comment')
+      this.fmAiAction('素材分类打标', 'classify')
+
+      if (this.fmAiLog.length > 0) {
+        Text(this.fmAiLog)
+          .fontSize(this.px(10))
+          .lineHeight(this.px(16))
+          .fontColor('#5C6B8A')
+          .padding({ left: this.px(12), right: this.px(12), top: this.px(6) })
+      }
+    }
+    .width(this.px(232))
+    .padding({ top: this.px(10), bottom: this.px(10) })
+    .borderRadius(this.px(12))
+    .backgroundColor('#FFFFFF')
+    .border({ width: 1, color: '#E0E0E0' })
+    .shadow({ radius: this.px(16), color: '#33000000', offsetX: 0, offsetY: this.px(6) })
+  }
+
+  @Builder
+  private fmAiAction(label: string, code: string) {
+    Text(label)
+      .fontSize(this.px(11))
+      .fontColor('#3A3A3A')
+      .width('100%')
+      .height(this.px(32))
+      .padding({ left: this.px(12), right: this.px(12) })
+      .textAlign(TextAlign.Start)
+      .onClick(() => {
+        this.fmAiLog = '';
+        if (code === 'rename') {
+          this.fmAiRename();
+        } else if (code === 'summarize') {
+          this.fmAiSummarize();
+        } else if (code === 'comment') {
+          this.fmAiComment();
+        } else {
+          this.fmAiClassify();
+        }
+      })
+  }
+
+  private fmAiRename(): void {
+    let renamed = 0;
+    for (const entry of this.fmEntries) {
+      if (entry.kind === 'folder' || entry.name.startsWith('.')) {
+        continue;
+      }
+      const prefix = entry.kind === 'image' ? '图片_' : (entry.kind === 'document' ? '文档_'
+        : (entry.kind === 'music' ? '音频_' : (entry.kind === 'video' ? '视频_'
+          : (entry.kind === 'install' ? '安装包_' : (entry.kind === 'compress' ? '压缩包_' : '')))));
+      if (prefix.length === 0 || entry.name.startsWith(prefix)) {
+        continue;
+      }
+      const filePath = entry.path;
+      if (filePath === undefined) {
+        continue;
+      }
+      const target = `${filePath.substring(0, filePath.lastIndexOf('/') + 1)}${prefix}${entry.name}`;
+      try {
+        if (!fs.accessSync(target)) {
+          fs.renameSync(filePath, target);
+          renamed++;
+        }
+      } catch (error) {
+      }
+    }
+    this.refreshSandboxFiles();
+    this.fmAiLog = renamed > 0 ? `已按类型重命名 ${renamed} 个文件` : '当前目录的文件已带类型前缀';
+  }
+
+  private fmAiSummarize(): void {
+    let count = 0;
+    for (const entry of this.fmEntries) {
+      if (entry.kind !== 'document' || !/\.(md|txt|json|csv)$/i.test(entry.name)) {
+        continue;
+      }
+      const filePath = entry.path;
+      if (filePath === undefined) {
+        continue;
+      }
+      try {
+        const text = fs.readTextSync(filePath).slice(0, 6000);
+        const insight = TntAiCore.insight(text);
+        const summary = [
+          `# ${entry.name} 摘要`,
+          '',
+          `- 主题：${insight.title}`,
+          `- 分类：${TntAiCore.CATEGORY_NAMES[insight.category]} · 标签 ${insight.tags.map((tag: string) => `#${tag}`).join(' ')}`,
+          `- 字数：${text.length}`,
+          '',
+          '## 要点',
+          insight.polished.slice(0, 260),
+          '',
+          insight.todos.length > 0 ? `## 待办\n${insight.todos.map((todo: string) => `- ${todo}`).join('\n')}` : ''
+        ].join('\n');
+        const sidecar = `${filePath}.摘要.md`;
+        this.writeTextFile(sidecar, summary);
+        count++;
+      } catch (error) {
+      }
+    }
+    this.refreshSandboxFiles();
+    this.fmAiLog = count > 0 ? `已为 ${count} 个文档生成 .摘要.md` : '当前目录没有可摘要的文档';
+  }
+
+  private fmAiComment(): void {
+    let count = 0;
+    for (const entry of this.fmEntries) {
+      if (!/\.(ets|ts|js|py|java|c|cpp|h)$/i.test(entry.name)) {
+        continue;
+      }
+      const filePath = entry.path;
+      if (filePath === undefined) {
+        continue;
+      }
+      try {
+        const text = fs.readTextSync(filePath).slice(0, 20000);
+        const symbols = text.match(/(?:function|class|interface|struct|def|export)\s+[A-Za-z_][A-Za-z0-9_]*/g) ?? [];
+        const lines = [
+          `# ${entry.name} 代码注释`,
+          '',
+          `行数：${text.split('\n').length} · 大小：${text.length} 字符`,
+          '',
+          '## 检测到的符号',
+          symbols.length > 0 ? symbols.slice(0, 30).map((symbol: string) => `- \`${symbol}\``).join('\n') : '- 未检测到顶层符号',
+          '',
+          '## 建议',
+          '- 为每个导出函数补一行职责说明',
+          '- 标注输入边界与异常分支',
+          ''
+        ].join('\n');
+        this.writeTextFile(`${filePath}.注释.md`, lines);
+        count++;
+      } catch (error) {
+      }
+    }
+    this.refreshSandboxFiles();
+    this.fmAiLog = count > 0 ? `已为 ${count} 个代码文件生成 .注释.md` : '当前目录没有代码文件';
+  }
+
+  private sandboxImageFiles(limit: number): string[] {
+    const paths: string[] = [];
+    const seen: Set<string> = new Set<string>();
+    const add = (path: string): void => {
+      if (paths.length >= limit || seen.has(path)) {
+        return;
+      }
+      seen.add(path);
+      paths.push(path);
+    };
+    try {
+      const dir = `${getContext(this).filesDir}/screenshots`;
+      const names = fs.listFileSync(dir);
+      for (const name of names) {
+        if (/\.(png|jpg|jpeg|webp|bmp)$/i.test(name)) {
+          add(`${dir}/${name}`);
+        }
+      }
+    } catch (error) {
+    }
+    for (const entry of this.fmEntries) {
+      const path = entry.path;
+      if (entry.kind === 'image' && path !== undefined && !path.includes('/screenshots/')) {
+        add(path);
+      }
+    }
+    return paths;
+  }
+
+  private async voiceCompressImages(limit: number): Promise<string[]> {
+    const sources = this.sandboxImageFiles(limit);
+    const outputs: string[] = [];
+    for (let index = 0; index < sources.length; index++) {
+      try {
+        const file = fs.openSync(sources[index], fs.OpenMode.READ_ONLY);
+        const source = image.createImageSource(file.fd);
+        const pixel = await source.createPixelMap();
+        const packer = image.createImagePacker();
+        const data = await packer.packing(pixel, { format: 'image/jpeg', quality: 55 });
+        fs.closeSync(file);
+        const out = `${getContext(this).filesDir}/压缩_${index + 1}_${Date.now() % 100000}.jpg`;
+        const target = fs.openSync(out, fs.OpenMode.CREATE | fs.OpenMode.READ_WRITE | fs.OpenMode.TRUNC);
+        fs.writeSync(target.fd, data);
+        fs.closeSync(target);
+        outputs.push(out);
+        pixel.release();
+        await packer.release();
+        await source.release();
+      } catch (error) {
+      }
+    }
+    this.lastCompressed = outputs;
+    if (outputs.length > 0) {
+      this.refreshSandboxFiles();
+    }
+    return outputs;
+  }
+
+  private voiceFolderName(clause: string): string {
+    let name = '';
+    const folderAt = clause.indexOf('文件夹');
+    const dirAt = clause.indexOf('目录');
+    const cut = folderAt >= 0 ? folderAt : dirAt;
+    if (cut > 0) {
+      const head = clause.substring(0, cut);
+      name = head.split('的').pop() ?? '';
+      name = name.replace(/^.*(?:存到|移动到|挪到|放到|存入|移到|放入|到|进)/, '').trim();
+    }
+    name = name.replace(/[\/\\:*?"<>|]/g, '');
+    if (name.length === 0) {
+      return '项目文件夹';
+    }
+    return name.endsWith('文件夹') ? name : `${name}文件夹`;
+  }
+
+  private voiceMoveFiles(clause: string): number {
+    const dir = `${getContext(this).filesDir}/${this.voiceFolderName(clause)}`;
+    try {
+      if (!fs.accessSync(dir)) {
+        fs.mkdirSync(dir, true);
+      }
+    } catch (error) {
+      return 0;
+    }
+    const candidates = this.lastCompressed.length > 0 ? this.lastCompressed : this.sandboxImageFiles(3);
+    let moved = 0;
+    for (const path of candidates) {
+      try {
+        const name = path.substring(path.lastIndexOf('/') + 1);
+        const target = `${dir}/${name}`;
+        if (fs.accessSync(target)) {
+          continue;
+        }
+        fs.renameSync(path, target);
+        moved++;
+      } catch (error) {
+      }
+    }
+    this.lastCompressed = [];
+    this.refreshSandboxFiles();
+    return moved;
+  }
+
+  private fmAiClassify(): void {
+    const groups: Record<string, string[]> = { '图片': [], '音频': [], '视频': [], '文档': [], '安装包': [], '压缩包': [] };
+    for (const entry of this.fmEntries) {
+      if (entry.kind === 'folder') {
+        continue;
+      }
+      const bucket = entry.kind === 'image' ? '图片' : (entry.kind === 'music' ? '音频'
+        : (entry.kind === 'video' ? '视频' : (entry.kind === 'document' ? '文档'
+          : (entry.kind === 'install' ? '安装包' : (entry.kind === 'compress' ? '压缩包' : '')))));
+      if (bucket.length > 0) {
+        groups[bucket].push(`${entry.name}${TntAiCore.tagList(entry.name).map((tag: string) => ` #${tag}`).join('')}`);
+      }
+    }
+    const lines: string[] = ['# 素材分类清单', `生成时间：${new Date().toLocaleString()}`, ''];
+    let total = 0;
+    const keys = Object.keys(groups);
+    for (const key of keys) {
+      if (groups[key].length === 0) {
+        continue;
+      }
+      lines.push(`## ${key}（${groups[key].length}）`);
+      for (const item of groups[key]) {
+        lines.push(`- ${item}`);
+      }
+      lines.push('');
+      total += groups[key].length;
+    }
+    const root = getContext(this).filesDir;
+    this.writeTextFile(`${root}/素材分类清单.md`, lines.join('\n'));
+    this.refreshSandboxFiles();
+    this.fmAiLog = total > 0 ? `已分类打标 ${total} 个素材，清单已写入根目录` : '当前目录没有可分类的素材';
   }
 
   @Builder
@@ -9438,6 +12374,22 @@ struct EntryView {
         .textAlign(TextAlign.Center)
 
       Blank()
+
+      Text('AI')
+        .fontSize(this.px(11))
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.fmAiOpen ? '#2F6FD0' : '#5C5C5C')
+        .width(this.px(34))
+        .height(this.px(26))
+        .borderRadius(this.px(13))
+        .textAlign(TextAlign.Center)
+        .backgroundColor(this.fmAiOpen ? '#E4EEFF' : '#FFFFFF')
+        .border({ width: 1, color: this.fmAiOpen ? '#BFD4F5' : '#E4E4E4' })
+        .margin({ right: this.px(4) })
+        .onClick(() => {
+          this.fmAiOpen = !this.fmAiOpen;
+          this.fmAiLog = '';
+        })
 
       this.fmGridGlyph(true, true, 8, '#BFBFBF')
       Text('≡')
@@ -9654,6 +12606,15 @@ struct EntryView {
     .width(this.px(108))
     .height(this.px(108))
     .alignItems(HorizontalAlign.Center)
+    .draggable(entry.kind !== 'folder')
+    .onDragStart((event: DragEvent) => {
+      this.summonOneStep();
+      const path = entry.path ?? '';
+      const file = new UDC.File();
+      file.uri = path.startsWith('file://') ? path : `file://${path}`;
+      event.setData(new UDC.UnifiedData(file));
+      return { extraInfo: path };
+    })
     .onClick(() => this.notify(`「${entry.name}」预览尚未接入`))
   }
 
@@ -9866,13 +12827,6 @@ struct EntryView {
       .borderRadius(this.px(7))
       .margin({ top: this.px(14) })
 
-      Text('版式、空态与文案取自 GallerySmartisan.apk（「所有相册为空」「手机中保存的图片和视频将会出现在这里」）')
-        .fontSize(this.px(9.5))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(14))
-        .width('100%')
-        .padding({ left: this.px(12), right: this.px(12), top: this.px(14) })
 
       Blank()
     }
@@ -10006,13 +12960,6 @@ struct EntryView {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Center)
 
-      Text('图形取自 HandShaker.apk（phone_connected / phone_disconnected）；连接与配对状态来自本机 CrossDeviceService，未连接真实外部设备时仅展示本机发现状态。')
-        .fontSize(this.px(9.5))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(14))
-        .width('100%')
-        .padding({ left: this.px(16), right: this.px(16), bottom: this.px(16) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -10116,13 +13063,6 @@ struct EntryView {
         .align(Alignment.Top)
       }
 
-      Text('会话为界面示例；本镜像未授予短信数据读取权限，真实短信记录不会显示。版式取自 MmsSmartisan.apk（会话日期 #567ACE、摘要 #999999、草稿 #D44D44）。')
-        .fontSize(this.px(9.5))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(14))
-        .width('100%')
-        .padding({ left: this.px(16), right: this.px(16), bottom: this.px(12) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -10327,13 +13267,6 @@ struct EntryView {
             .margin({ left: this.px(12), right: this.px(12) })
           }, (section: string) => section)
 
-          Text('联系人为界面示例；本镜像未授权读取通讯录数据库。头像沿用锤子通讯录的字母色块。')
-            .fontSize(this.px(9.5))
-            .fontColor(SM_CHEV)
-            .fontFamily(TNT_FONT_FAMILY)
-            .lineHeight(this.px(14))
-            .width('100%')
-            .padding({ left: this.px(16), right: this.px(16), top: this.px(14), bottom: this.px(16) })
         }
         .width('100%')
       }
@@ -10433,12 +13366,6 @@ struct EntryView {
       .borderRadius(this.px(7))
       .margin({ left: this.px(12), right: this.px(12) })
 
-      Text('版式取自 ContactsSmartisan.apk：字母分组、圆角联系人卡片、白底列表。')
-        .fontSize(this.px(9.5))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .width('100%')
-        .padding({ left: this.px(16), right: this.px(16), top: this.px(14) })
 
       Blank()
     }
@@ -10501,13 +13428,6 @@ struct EntryView {
         .align(Alignment.Top)
       }
 
-      Text('纸张纹理与墨色取自 NotesSmartisan.apk（note_background.png、#6E482F、#B9A691）。长按拖动排序尚未接入。')
-        .fontSize(this.px(9))
-        .fontColor('#C9AE8C')
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(13))
-        .width('100%')
-        .padding({ left: this.px(18), right: this.px(18), bottom: this.px(10) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -10686,13 +13606,6 @@ struct EntryView {
       .layoutWeight(2)
       .padding({ left: this.px(8), right: this.px(8), top: this.px(4), bottom: this.px(8) })
 
-      Text('配色与键位取自 CalculatorSmartisan.apk：#E5E4E3 背景、#F3F2EF 数字键、#707070 运算键、#434341 记忆键、#F77E4D 等号。')
-        .fontSize(this.px(8.5))
-        .fontColor('#8C8C8A')
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(12))
-        .width('100%')
-        .padding({ left: this.px(12), right: this.px(12), bottom: this.px(8) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -11169,14 +14082,6 @@ struct EntryView {
 
       Blank()
 
-      Text('示例曲目与歌词仅用于界面演示；本镜像未包含音频解码与音乐库，进度为界面状态。版式与配色取自 MusicPlayer.apk。')
-        .fontSize(this.px(9))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(13))
-        .width('100%')
-        .textAlign(TextAlign.Center)
-        .padding({ left: this.px(24), right: this.px(24), bottom: this.px(10) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -11426,12 +14331,6 @@ struct EntryView {
         .borderRadius(this.px(7))
         .margin({ left: this.px(12), right: this.px(12), top: this.px(4) })
 
-        Text('版式取自 ClockSmartisan.apk：白色表盘、黑色指针、底部四页签（闹钟 / 世界时钟 / 秒表 / 计时器），空态文案「无闹钟」。闹钟仅演示开关状态，不会真实响铃。')
-          .fontSize(this.px(9))
-          .fontColor(SM_CHEV)
-          .fontFamily(TNT_FONT_FAMILY)
-          .lineHeight(this.px(13))
-          .padding({ left: this.px(16), right: this.px(16), top: this.px(12), bottom: this.px(12) })
       }
       .width('100%')
     }
@@ -11567,11 +14466,6 @@ struct EntryView {
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
 
-      Text('秒表按整秒计时；版式与按钮配色取自 ClockSmartisan.apk（#5079D9 高亮）。')
-        .fontSize(this.px(9))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .padding({ left: this.px(16), right: this.px(16), bottom: this.px(8) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -11643,11 +14537,6 @@ struct EntryView {
       }
       .margin({ top: this.px(12) })
 
-      Text('计时结束会弹出系统提示；版式取自 ClockSmartisan.apk 计时器页。')
-        .fontSize(this.px(9))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .padding({ left: this.px(16), right: this.px(16), top: this.px(20) })
 
       Blank()
     }
@@ -11655,15 +14544,234 @@ struct EntryView {
     .layoutWeight(1)
   }
 
+  private wxCondition(code: number): string {
+    if (code === 0) {
+      return '晴';
+    }
+    if (code === 1) {
+      return '晴间多云';
+    }
+    if (code === 2) {
+      return '多云';
+    }
+    if (code === 3) {
+      return '阴';
+    }
+    if (code === 45 || code === 48) {
+      return '雾';
+    }
+    if (code >= 51 && code <= 57) {
+      return '毛毛雨';
+    }
+    if (code >= 61 && code <= 67) {
+      return '雨';
+    }
+    if (code >= 71 && code <= 77) {
+      return '雪';
+    }
+    if (code >= 80 && code <= 82) {
+      return '阵雨';
+    }
+    if (code === 85 || code === 86) {
+      return '阵雪';
+    }
+    if (code >= 95) {
+      return '雷阵雨';
+    }
+    return '未知';
+  }
+
+  private async loadWeather(): Promise<void> {
+    const city = WX_CITIES[this.wxCityIndex];
+    if (city === undefined) {
+      return;
+    }
+    const stamp = ++this.wxStamp;
+    this.wxLoading = true;
+    this.wxError = '';
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}` +
+      '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m' +
+      '&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min' +
+      '&timezone=auto&forecast_days=6';
+    const request = http.createHttp();
+    try {
+      const response = await request.request(url, {
+        method: http.RequestMethod.GET,
+        expectDataType: http.HttpDataType.STRING,
+        connectTimeout: 10000,
+        readTimeout: 15000
+      });
+      if (response.responseCode < 200 || response.responseCode >= 300) {
+        throw new Error(`HTTP ${response.responseCode}`);
+      }
+      const raw = typeof response.result === 'string' ? response.result : JSON.stringify(response.result);
+      const data = JSON.parse(raw) as WxApi;
+      if (data.current === undefined || data.hourly === undefined || data.daily === undefined ||
+        data.hourly.time.length === 0 || data.daily.time.length === 0) {
+        throw new Error('天气服务未返回数据');
+      }
+      if (stamp !== this.wxStamp || this.destroyed) {
+        return;
+      }
+      const hours: WxHourRow[] = [];
+      let start = data.hourly.time.findIndex((value: string) => value >= data.current.time);
+      if (start < 0) {
+        start = 0;
+      }
+      for (let i = 0; i < 8 && start + i < data.hourly.time.length; i++) {
+        const index = start + i;
+        hours.push({
+          label: i === 0 ? '现在' : `${Number(data.hourly.time[index].substring(11, 13))}时`,
+          temp: `${Math.round(data.hourly.temperature_2m[index])}°`,
+          code: data.hourly.weather_code[index]
+        });
+      }
+      const week: string[] = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+      const days: WxDayRow[] = [];
+      for (let i = 0; i < data.daily.time.length; i++) {
+        const date = new Date(data.daily.time[i]);
+        days.push({
+          label: i === 0 ? '今天' : (i === 1 ? '明天' : week[date.getDay()]),
+          condition: this.wxCondition(data.daily.weather_code[i]),
+          high: `${Math.round(data.daily.temperature_2m_max[i])}°`,
+          low: `${Math.round(data.daily.temperature_2m_min[i])}°`,
+          code: data.daily.weather_code[i]
+        });
+      }
+      this.wxHours = hours;
+      this.wxDays = days;
+      this.wxCode = data.current.weather_code;
+      this.wxConditionText = this.wxCondition(data.current.weather_code);
+      this.wxTemp = `${Math.round(data.current.temperature_2m)}°`;
+      this.wxHiLo = days.length > 0 ? `最高 ${days[0].high}  最低 ${days[0].low}` : '';
+      this.wxDetail = `体感 ${Math.round(data.current.apparent_temperature)}° · 湿度 ${Math.round(data.current.relative_humidity_2m)}%`;
+      this.wxWind = `${Math.round(data.current.wind_speed_10m)}`;
+      this.wxUpdated = data.current.time.substring(11, 16);
+      this.wxLoadedAt = Date.now();
+    } catch (error) {
+      if (stamp !== this.wxStamp || this.destroyed) {
+        return;
+      }
+      this.wxError = `暂时无法获取天气：${(error as BusinessError).message || '请检查网络连接'}`;
+    }
+    if (stamp === this.wxStamp && !this.destroyed) {
+      this.wxLoading = false;
+    }
+  }
+
+  @Builder
+  private wxGlyph(code: number, size: number) {
+    Stack({ alignContent: Alignment.TopStart }) {
+      if (code === 0) {
+        Circle()
+          .width(this.px(size))
+          .height(this.px(size))
+          .fill('#F2C15A')
+      } else if (code === 1 || code === 2) {
+        Circle()
+          .width(this.px(size * 0.56))
+          .height(this.px(size * 0.56))
+          .fill('#F2C15A')
+          .position({ x: this.px(size * 0.44), y: 0 })
+        Column()
+          .width(this.px(size))
+          .height(this.px(size * 0.5))
+          .borderRadius(this.px(size * 0.25))
+          .backgroundColor('#B4C2CF')
+          .position({ x: 0, y: this.px(size * 0.5) })
+      } else if (code === 3) {
+        Column()
+          .width(this.px(size))
+          .height(this.px(size * 0.62))
+          .borderRadius(this.px(size * 0.31))
+          .backgroundColor('#9EABB8')
+          .position({ x: 0, y: this.px(size * 0.19) })
+      } else if (code === 45 || code === 48) {
+        Column()
+          .width(this.px(size))
+          .height(this.px(size * 0.12))
+          .borderRadius(this.px(size * 0.06))
+          .backgroundColor('#AEBBC7')
+          .position({ x: 0, y: this.px(size * 0.22) })
+        Column()
+          .width(this.px(size))
+          .height(this.px(size * 0.12))
+          .borderRadius(this.px(size * 0.06))
+          .backgroundColor('#AEBBC7')
+          .position({ x: 0, y: this.px(size * 0.44) })
+        Column()
+          .width(this.px(size))
+          .height(this.px(size * 0.12))
+          .borderRadius(this.px(size * 0.06))
+          .backgroundColor('#AEBBC7')
+          .position({ x: 0, y: this.px(size * 0.66) })
+      } else {
+        Column()
+          .width(this.px(size))
+          .height(this.px(size * 0.5))
+          .borderRadius(this.px(size * 0.25))
+          .backgroundColor('#A9B8C6')
+          .position({ x: 0, y: this.px(size * 0.08) })
+        if (code >= 71 && code <= 77 || code === 85 || code === 86) {
+          Circle()
+            .width(this.px(size * 0.14))
+            .height(this.px(size * 0.14))
+            .fill('#8FB3D9')
+            .position({ x: this.px(size * 0.28), y: this.px(size * 0.68) })
+          Circle()
+            .width(this.px(size * 0.14))
+            .height(this.px(size * 0.14))
+            .fill('#8FB3D9')
+            .position({ x: this.px(size * 0.58), y: this.px(size * 0.68) })
+        } else if (code >= 95) {
+          Polygon()
+            .points([
+              [this.px(size * 0.52), this.px(size * 0.58)],
+              [this.px(size * 0.36), this.px(size * 0.8)],
+              [this.px(size * 0.5), this.px(size * 0.8)],
+              [this.px(size * 0.42), this.px(size)]
+            ])
+            .width(this.px(size))
+            .height(this.px(size))
+            .fill('#F2C15A')
+            .position({ x: 0, y: 0 })
+        } else {
+          Column()
+            .width(this.px(size * 0.08))
+            .height(this.px(size * 0.28))
+            .borderRadius(this.px(size * 0.04))
+            .backgroundColor('#6FA8DC')
+            .position({ x: this.px(size * 0.3), y: this.px(size * 0.64) })
+          Column()
+            .width(this.px(size * 0.08))
+            .height(this.px(size * 0.28))
+            .borderRadius(this.px(size * 0.04))
+            .backgroundColor('#6FA8DC')
+            .position({ x: this.px(size * 0.6), y: this.px(size * 0.64) })
+        }
+      }
+    }
+    .width(this.px(size))
+    .height(this.px(size))
+  }
+
   @Builder
   private smWeatherPage() {
     Column() {
       Row() {
-        Text('北京')
+        Text(WX_CITIES[this.wxCityIndex].name)
           .fontSize(this.px(15))
           .fontColor(WX_INK)
           .fontFamily(TNT_FONT_FAMILY)
         Blank()
+        Text('刷新')
+          .fontSize(this.px(11))
+          .fontColor('#3157C8')
+          .fontFamily(TNT_FONT_FAMILY)
+          .padding({ left: this.px(10), right: this.px(10), top: this.px(6), bottom: this.px(6) })
+          .onClick(() => {
+            void this.loadWeather();
+          })
         Text('×')
           .fontSize(this.px(22))
           .fontColor('#66000000')
@@ -11678,96 +14786,142 @@ struct EntryView {
       .padding({ left: this.px(18), right: this.px(6) })
 
       Scroll() {
-        Column() {
-          Row() {
-            Column({ space: this.px(4) }) {
-              Text('晴')
-                .fontSize(this.px(15))
-                .fontColor(WX_SUB)
-                .fontFamily(TNT_FONT_FAMILY)
-              Text('18°')
-                .fontSize(this.px(72))
-                .fontWeight(FontWeight.Lighter)
-                .fontColor(WX_INK)
-                .fontFamily(TNT_FONT_FAMILY)
-              Text('最高 20°  最低 6°')
-                .fontSize(this.px(10.5))
-                .fontColor(WX_SUB)
-                .fontFamily(TNT_FONT_FAMILY)
-            }
-            .layoutWeight(1)
-            .alignItems(HorizontalAlign.Start)
-            Column({ space: this.px(3) }) {
-              Text('空气质量')
-                .fontSize(this.px(9.5))
-                .fontColor(WX_SUB)
-                .fontFamily(TNT_FONT_FAMILY)
-              Text('优 32')
-                .fontSize(this.px(15))
-                .fontColor('#4A9E5C')
-                .fontFamily(TNT_FONT_FAMILY)
-              Text('体感 17° · 湿度 46%')
-                .fontSize(this.px(9.5))
-                .fontColor(WX_SUB)
-                .fontFamily(TNT_FONT_FAMILY)
-            }
-            .alignItems(HorizontalAlign.End)
-            .padding({ top: this.px(26) })
-          }
-          .width('100%')
-          .padding({ left: this.px(20), right: this.px(20), top: this.px(10) })
-          .alignItems(VerticalAlign.Top)
+        Row({ space: this.px(6) }) {
+          ForEach(WX_CITIES, (city: WxCity) => {
+            Text(city.name)
+              .fontSize(this.px(11))
+              .fontColor(city.id === this.wxCityIndex ? '#FFFFFF' : WX_SUB)
+              .fontFamily(TNT_FONT_FAMILY)
+              .padding({ left: this.px(10), right: this.px(10), top: this.px(4), bottom: this.px(4) })
+              .borderRadius(this.px(9))
+              .backgroundColor(city.id === this.wxCityIndex ? '#5C89F2' : '#1A000000')
+              .onClick(() => {
+                this.wxCityIndex = city.id;
+                this.writeStateFile('duo_wx_city.txt', String(city.id));
+                this.wxTemp = '--';
+                void this.loadWeather();
+              })
+          }, (city: WxCity) => `wxc-${city.id}`)
+        }
+      }
+      .scrollable(ScrollDirection.Horizontal)
+      .scrollBar(BarState.Off)
+      .width('100%')
+      .padding({ left: this.px(16), right: this.px(16) })
 
-          Column() {
+      Scroll() {
+        Column() {
+          if (this.wxError !== '') {
+            Column({ space: this.px(10) }) {
+              Text(this.wxError)
+                .fontSize(this.px(13))
+                .fontColor(WX_SUB)
+                .fontFamily(TNT_FONT_FAMILY)
+              Text('重试')
+                .fontSize(this.px(12))
+                .fontColor('#3157C8')
+                .fontFamily(TNT_FONT_FAMILY)
+                .padding({ left: this.px(12), right: this.px(12), top: this.px(6), bottom: this.px(6) })
+                .borderRadius(this.px(8))
+                .backgroundColor('#14000000')
+                .onClick(() => {
+                  void this.loadWeather();
+                })
+            }
+            .width('100%')
+            .alignItems(HorizontalAlign.Center)
+            .margin({ top: this.px(56) })
+          } else if (this.wxLoading && this.wxTemp === '--') {
+            Text('正在获取天气…')
+              .fontSize(this.px(13))
+              .fontColor(WX_SUB)
+              .fontFamily(TNT_FONT_FAMILY)
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .margin({ top: this.px(64) })
+          } else {
             Row() {
-              ForEach([['现在', '18°'], ['11时', '19°'], ['12时', '20°'], ['13时', '20°'], ['14时', '19°'], ['15时', '18°'], ['16时', '17°'], ['17时', '15°']], (hour: string[]) => {
-                Column({ space: this.px(8) }) {
-                  Text(hour[0])
-                    .fontSize(this.px(9.5))
-                    .fontColor(WX_SUB)
-                    .fontFamily(TNT_FONT_FAMILY)
-                  Column()
-                    .width(this.px(12))
-                    .height(this.px(12))
-                    .borderRadius(this.px(6))
-                    .backgroundColor('#F2C15A')
-                  Text(hour[1])
-                    .fontSize(this.px(11))
-                    .fontColor(WX_INK)
-                    .fontFamily(TNT_FONT_FAMILY)
-                }
-                .layoutWeight(1)
-                .height(this.px(64))
-                .justifyContent(FlexAlign.Center)
-              }, (hour: string[]) => `${hour[0]}`)
+              Column({ space: this.px(4) }) {
+                Text(this.wxConditionText)
+                  .fontSize(this.px(15))
+                  .fontColor(WX_SUB)
+                  .fontFamily(TNT_FONT_FAMILY)
+                Text(this.wxTemp)
+                  .fontSize(this.px(72))
+                  .fontWeight(FontWeight.Lighter)
+                  .fontColor(WX_INK)
+                  .fontFamily(TNT_FONT_FAMILY)
+                Text(this.wxHiLo)
+                  .fontSize(this.px(10.5))
+                  .fontColor(WX_SUB)
+                  .fontFamily(TNT_FONT_FAMILY)
+              }
+              .layoutWeight(1)
+              .alignItems(HorizontalAlign.Start)
+
+              Column({ space: this.px(3) }) {
+                this.wxGlyph(this.wxCode, 64)
+                Text(this.wxDetail)
+                  .fontSize(this.px(9.5))
+                  .fontColor(WX_SUB)
+                  .fontFamily(TNT_FONT_FAMILY)
+                Text(`风速 ${this.wxWind} 公里/时`)
+                  .fontSize(this.px(9.5))
+                  .fontColor(WX_SUB)
+                  .fontFamily(TNT_FONT_FAMILY)
+              }
+              .alignItems(HorizontalAlign.End)
+              .padding({ top: this.px(6), right: this.px(8) })
+            }
+            .width('100%')
+            .padding({ left: this.px(20), right: this.px(20), top: this.px(14) })
+            .alignItems(VerticalAlign.Top)
+
+            Column() {
+              Row() {
+                ForEach(this.wxHours, (hour: WxHourRow) => {
+                  Column({ space: this.px(8) }) {
+                    Text(hour.label)
+                      .fontSize(this.px(9.5))
+                      .fontColor(WX_SUB)
+                      .fontFamily(TNT_FONT_FAMILY)
+                    this.wxGlyph(hour.code, 20)
+                    Text(hour.temp)
+                      .fontSize(this.px(11))
+                      .fontColor(WX_INK)
+                      .fontFamily(TNT_FONT_FAMILY)
+                  }
+                  .layoutWeight(1)
+                  .height(this.px(72))
+                  .justifyContent(FlexAlign.Center)
+                }, (hour: WxHourRow) => `wxh-${hour.label}-${hour.temp}-${hour.code}`)
+              }
+              .width('100%')
+              .backgroundColor('#CCFFFFFF')
+              .borderRadius(this.px(9))
+              .padding({ left: this.px(4), right: this.px(4), top: this.px(4), bottom: this.px(4) })
+            }
+            .width('100%')
+            .padding({ left: this.px(16), right: this.px(16), top: this.px(20) })
+
+            Column() {
+              ForEach(this.wxDays, (row: WxDayRow, index: number) => {
+                this.smWeatherDay(row, index === this.wxDays.length - 1)
+              }, (row: WxDayRow, index: number) => `wxd-${index}-${row.label}-${row.high}-${row.low}-${row.code}`)
             }
             .width('100%')
             .backgroundColor('#CCFFFFFF')
             .borderRadius(this.px(9))
-            .padding({ left: this.px(4), right: this.px(4), top: this.px(4), bottom: this.px(4) })
-          }
-          .width('100%')
-          .padding({ left: this.px(16), right: this.px(16), top: this.px(22) })
+            .margin({ left: this.px(16), right: this.px(16), top: this.px(14) })
 
-          Column() {
-            this.smWeatherDay('今天', '晴', '20°', '6°', '0')
-            this.smWeatherDay('明天', '多云', '17°', '8°', '1')
-            this.smWeatherDay('周五', '小雨', '13°', '7°', '2')
-            this.smWeatherDay('周六', '阴', '11°', '5°', '3')
-            this.smWeatherDay('周日', '晴', '15°', '4°', '4')
+            Text(`数据来源 Open-Meteo · 更新于 ${this.wxUpdated}`)
+              .fontSize(this.px(9.5))
+              .fontColor(WX_SUB)
+              .fontFamily(TNT_FONT_FAMILY)
+              .width('100%')
+              .textAlign(TextAlign.Center)
+              .margin({ top: this.px(12), bottom: this.px(16) })
           }
-          .width('100%')
-          .backgroundColor('#CCFFFFFF')
-          .borderRadius(this.px(9))
-          .margin({ left: this.px(16), right: this.px(16), top: this.px(14) })
-
-          Text('天气数据为界面示例；本镜像未接入天气服务。版式与色阶取自 WeatherSmartisan.apk（#9A000000 正文 / #66000000 辅助，最高温红、最低温灰）。')
-            .fontSize(this.px(9))
-            .fontColor(WX_SUB)
-            .fontFamily(TNT_FONT_FAMILY)
-            .lineHeight(this.px(13))
-            .width('100%')
-            .padding({ left: this.px(18), right: this.px(18), top: this.px(12), bottom: this.px(14) })
         }
         .width('100%')
       }
@@ -11781,31 +14935,27 @@ struct EntryView {
   }
 
   @Builder
-  private smWeatherDay(label: string, condition: string, high: string, low: string, key: string) {
+  private smWeatherDay(row: WxDayRow, last: boolean) {
     Row() {
-      Text(label)
+      Text(row.label)
         .fontSize(this.px(12))
         .fontColor(WX_INK)
         .fontFamily(TNT_FONT_FAMILY)
         .width(this.px(48))
-      Column()
-        .width(this.px(11))
-        .height(this.px(11))
-        .borderRadius(this.px(6))
-        .backgroundColor(condition === '晴' ? '#F2C15A' : (condition === '小雨' ? '#8FB3D9' : '#C9D2DA'))
-      Text(condition)
+      this.wxGlyph(row.code, 18)
+      Text(row.condition)
         .fontSize(this.px(11))
         .fontColor(WX_SUB)
         .fontFamily(TNT_FONT_FAMILY)
         .layoutWeight(1)
         .padding({ left: this.px(8) })
-      Text(high)
+      Text(row.high)
         .fontSize(this.px(12))
         .fontColor(WX_HI)
         .fontFamily(TNT_FONT_FAMILY)
         .width(this.px(38))
         .textAlign(TextAlign.End)
-      Text(low)
+      Text(row.low)
         .fontSize(this.px(12))
         .fontColor(WX_SUB)
         .fontFamily(TNT_FONT_FAMILY)
@@ -11815,7 +14965,7 @@ struct EntryView {
     .width('100%')
     .height(this.px(44))
     .padding({ left: this.px(16), right: this.px(16) })
-    .border({ width: { bottom: key === '4' ? 0 : 1 }, color: '#1AE5E5E6' })
+    .border({ width: { bottom: last ? 0 : 1 }, color: '#1AE5E5E6' })
   }
 
   private calMonthDate(): Date {
@@ -11956,13 +15106,6 @@ struct EntryView {
       .width('100%')
       .padding({ top: this.px(14) })
 
-      Text('日历按系统日期计算；日程为界面示例，未接入日历数据库。配色沿用锤子日历的红色选中态 #D03A34。')
-        .fontSize(this.px(9))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(13))
-        .width('100%')
-        .padding({ left: this.px(16), right: this.px(16), top: this.px(12) })
 
       Blank()
     }
@@ -12115,13 +15258,6 @@ struct EntryView {
       .width('100%')
       .padding({ top: this.px(10) })
 
-      Text('当前镜像未接入麦克风采集，录音只演示界面与计时；版式取自录音机应用的红色录制键与波形条。')
-        .fontSize(this.px(9))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(13))
-        .width('100%')
-        .padding({ left: this.px(16), right: this.px(16), top: this.px(12) })
 
       Blank()
     }
@@ -12245,13 +15381,6 @@ struct EntryView {
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
 
-      Text('邮件为界面示例；本镜像未配置邮件账户，不会真实收发。版式取自 EmailSmartisan.apk 的白底列表与蓝色未读点。')
-        .fontSize(this.px(9))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(13))
-        .width('100%')
-        .padding({ left: this.px(16), right: this.px(16), top: this.px(12), bottom: this.px(12) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -12455,13 +15584,6 @@ struct EntryView {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Center)
 
-      Text('浏览器为界面示例；本镜像未接入 Chromium 内核，搜索与快捷方式不会加载网页。版式取自 BrowserChrome.apk 的锤子浏览器起始页。')
-        .fontSize(this.px(9))
-        .fontColor(SM_CHEV)
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(13))
-        .width('100%')
-        .padding({ left: this.px(16), right: this.px(16), bottom: this.px(12) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -12562,10 +15684,6 @@ struct EntryView {
             .fontSize(this.px(13))
             .fontColor('#E6FFFFFF')
             .fontFamily(TNT_FONT_FAMILY)
-          Text('示例片段 · 未接入视频解码')
-            .fontSize(this.px(9))
-            .fontColor('#80FFFFFF')
-            .fontFamily(TNT_FONT_FAMILY)
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
@@ -12627,13 +15745,6 @@ struct EntryView {
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
 
-      Text('视频封面取自系统内置壁纸；本镜像未包含视频文件与解码器，播放进度仅演示界面状态。')
-        .fontSize(this.px(9))
-        .fontColor('#66FFFFFF')
-        .fontFamily(TNT_FONT_FAMILY)
-        .lineHeight(this.px(13))
-        .width('100%')
-        .padding({ left: this.px(14), right: this.px(14), bottom: this.px(10) })
     }
     .width('100%')
     .layoutWeight(1)
@@ -12703,10 +15814,6 @@ struct EntryView {
             Text('未检测到摄像头')
               .fontSize(this.px(13))
               .fontColor('#80FFFFFF')
-              .fontFamily(TNT_FONT_FAMILY)
-            Text('模拟取景框 · 快门仅演示')
-              .fontSize(this.px(9.5))
-              .fontColor('#4DFFFFFF')
               .fontFamily(TNT_FONT_FAMILY)
           }
           .alignItems(HorizontalAlign.Center)
@@ -12780,14 +15887,6 @@ struct EntryView {
         .padding({ left: this.px(26), right: this.px(26), bottom: this.px(16) })
         .alignItems(VerticalAlign.Center)
 
-        Text('相机界面取自 CameraSmartisan.apk 的深色取景框与白色快门；QEMU 未暴露摄像头设备，故只展示取景框。')
-          .fontSize(this.px(8.5))
-          .fontColor('#4DFFFFFF')
-          .fontFamily(TNT_FONT_FAMILY)
-          .lineHeight(this.px(12))
-          .width('100%')
-          .textAlign(TextAlign.Center)
-          .padding({ left: this.px(20), right: this.px(20), bottom: this.px(8) })
       }
       .width('100%')
       .height('100%')
@@ -13856,24 +16955,56 @@ struct EntryView {
     }
   }
 
-  private async addCapsuleNote(text: string, audio?: string, category: number = this.noteCategory): Promise<void> {
+  private async addCapsuleNote(text: string, audio?: string, category?: number): Promise<void> {
     const trimmed = text.trim().slice(0, 1000);
     if (trimmed.length === 0) {
       return;
     }
+    const insight = TntAiCore.insight(trimmed);
+    const picked = category !== undefined && category >= 0 && category <= 4 ? category : this.noteCategory;
+    const finalCategory = category === undefined && picked === 0 ? insight.category : picked;
     const note: QuickNote = {
       id: Date.now(),
       text: trimmed,
       createdAt: new Date().toISOString(),
       done: false,
-      important: false,
-      category: category >= 0 && category <= 4 ? category : 0,
-      audio: audio
+      important: finalCategory === 1,
+      category: finalCategory,
+      audio: audio,
+      tags: insight.tags,
+      aiTitle: insight.title,
+      aiBrief: insight.brief,
+      polished: insight.polished !== trimmed ? insight.polished : undefined,
+      todos: insight.todos.length > 0 ? insight.todos : undefined,
+      scene: this.sceneForKey(insight.tags)
     };
     this.notes = [note].concat(this.notes).slice(0, 100);
     this.noteFilter = 'active';
     this.notesDirty = true;
     await this.persistNotes();
+  }
+
+  private sceneForKey(tags: string[]): string | undefined {
+    if (tags.indexOf('开发') >= 0) {
+      return 'code';
+    }
+    if (tags.indexOf('设计') >= 0 || tags.indexOf('素材') >= 0) {
+      return 'design';
+    }
+    if (tags.indexOf('会议') >= 0 || tags.indexOf('工作') >= 0) {
+      return 'write';
+    }
+    return undefined;
+  }
+
+  private expandCapsule(note: QuickNote): void {
+    this.dismissLegacyAiPanel();
+    this.searchOpen = false;
+    this.notesOpen = true;
+    this.editingNoteId = undefined;
+    this.noteCategory = note.category ?? 0;
+    this.noteDraft = TntAiCore.draft(note.text, note.aiTitle || TntAiCore.titleOf(note.text)).slice(0, 1000);
+    this.notify('AI 已把这条闪念扩写成方案草稿，可继续编辑');
   }
 
   private openCapsuleVoice(): void {
@@ -14206,13 +17337,15 @@ struct EntryView {
   }
 
   private handleAiEdgeSwipe(event: TouchEvent): void {
-    if (event.source === TOUCH_PAD_SOURCE) {
-      return;
-    }
+    // One-finger edge swipes arrive with varying source ids (touch screen,
+    // tablet, pad); the fingers===1 guards below keep multi-finger pad
+    // gestures out, so no source filter is applied here.
     const fingers = event.touches ? event.touches.length : 0;
-    hilog.info(0x0000, 'R3EDGE', 'type=%{public}d src=%{public}d fingers=%{public}d x=%{public}f w=%{public}f',
-      event.type as number, event.source as number, fingers,
-      fingers > 0 ? event.touches[0].screenX : -1, this.screenWidth);
+    if (event.type === TouchType.Down) {
+      hilog.info(0x0000, 'R3EDGE', 'down src=' + (event.source as number) +
+        ' fingers=' + fingers + ' x=' + (fingers > 0 ? event.touches[0].screenX : -1) +
+        ' y=' + (fingers > 0 ? event.touches[0].screenY : -1) + ' w=' + this.screenWidth);
+    }
     if (event.type === TouchType.Down) {
       if (fingers === 1 && event.touches[0].screenX > this.screenWidth - 48 && !this.aiPanelMounted) {
         this.aiSwipeStartX = event.touches[0].screenX;
@@ -14234,9 +17367,8 @@ struct EntryView {
       return;
     }
     if (event.type === TouchType.Up || event.type === TouchType.Cancel || fingers === 0) {
-      hilog.info(0x0000, 'R3EDGE', 'up ai=%{public}d aiOff=%{public}f left=%{public}d leftOff=%{public}f',
-        this.aiSwipeActive ? 1 : 0, this.aiSwipeStartOffset,
-        this.leftSwipeActive ? 1 : 0, this.leftSwipeOffset);
+      hilog.info(0x0000, 'R3EDGE', 'up ai=' + (this.aiSwipeActive ? 1 : 0) + ' aiOff=' + this.aiSwipeStartOffset +
+        ' left=' + (this.leftSwipeActive ? 1 : 0) + ' leftOff=' + this.leftSwipeOffset);
       if (this.aiSwipeActive && this.aiSwipeStartOffset < -this.px(60)) {
         this.openAi();
       }
@@ -14270,6 +17402,169 @@ struct EntryView {
     this.applyWallpaper((this.wallpaperIndex + direction + count) % count);
   }
 
+  private dynamicWallpaperBucket(): number {
+    const hour = new Date().getHours();
+    if (hour >= 5 && hour < 9) {
+      return 0;
+    }
+    if (hour >= 9 && hour < 17) {
+      return 1;
+    }
+    if (hour >= 17 && hour < 21) {
+      return 2;
+    }
+    return 3;
+  }
+
+  private tickDynamicWallpaper(): void {
+    if (!this.wallpaperDynamic) {
+      return;
+    }
+    const bucket = this.dynamicWallpaperBucket();
+    if (bucket === this.lastWallpaperBucket) {
+      return;
+    }
+    this.lastWallpaperBucket = bucket;
+    const name = this.dynamicWallpaperName(bucket);
+    const index = this.wallpapers.indexOf(name);
+    if (index < 0) {
+      return;
+    }
+    this.wallpaperIndex = index;
+    AppStorage.setOrCreate('duo_wallpaper_index', index);
+    this.switchWallpaper(name);
+    this.syncSystemWallpaper(name);
+  }
+
+  private dynamicBucketLabel(): string {
+    return ['清晨', '白天', '黄昏', '夜晚'][this.dynamicWallpaperBucket()];
+  }
+
+  private dynamicWallpaperName(bucket: number): string {
+    if (this.dynamicSlots.length === 4 && this.dynamicSlots[bucket]) {
+      return this.dynamicSlots[bucket];
+    }
+    return DYNAMIC_WALLPAPERS[bucket];
+  }
+
+  private slotWallpaper(slot: number): string {
+    return this.dynamicWallpaperName(slot >= 0 && slot < 4 ? slot : 0);
+  }
+
+  private dynamicSlotLabel(slot: number): string {
+    return ['清晨', '白天', '黄昏', '夜晚'][slot];
+  }
+
+  private loadDynamicSlots(): void {
+    try {
+      const raw = this.readStateFile(DYNAMIC_SLOTS_FILE);
+      if (raw.length === 0) {
+        return;
+      }
+      const parsed: string[] = JSON.parse(raw);
+      if (!Array.isArray(parsed) || parsed.length !== 4) {
+        return;
+      }
+      const filled: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const name = parsed[i];
+        filled.push(this.wallpapers.indexOf(name) >= 0 ? name : DYNAMIC_WALLPAPERS[i]);
+      }
+      this.dynamicSlots = filled;
+      AppStorage.setOrCreate<string[]>('duo_dynamic_slots', filled);
+    } catch (error) {
+    }
+  }
+
+  private setDynamicSlot(slot: number, name: string): void {
+    if (slot < 0 || slot > 3) {
+      return;
+    }
+    const next = this.dynamicSlots.slice();
+    for (let i = next.length; i < 4; i++) {
+      next.push(DYNAMIC_WALLPAPERS[i]);
+    }
+    next[slot] = name;
+    this.dynamicSlots = next;
+    AppStorage.setOrCreate<string[]>('duo_dynamic_slots', next);
+    this.writeStateFile(DYNAMIC_SLOTS_FILE, JSON.stringify(next));
+    this.dynamicSlotEdit = -1;
+    if (this.wallpaperDynamic && this.dynamicWallpaperBucket() === slot) {
+      const index = this.wallpapers.indexOf(name);
+      if (index >= 0) {
+        this.wallpaperIndex = index;
+        AppStorage.setOrCreate('duo_wallpaper_index', index);
+      }
+      this.switchWallpaper(name);
+      this.syncSystemWallpaper(name);
+    }
+    this.notify(`已更新${this.dynamicSlotLabel(slot)}壁纸`);
+  }
+
+  private resetDynamicSlots(): void {
+    this.dynamicSlots = DYNAMIC_WALLPAPERS.slice();
+    AppStorage.setOrCreate<string[]>('duo_dynamic_slots', this.dynamicSlots);
+    this.writeStateFile(DYNAMIC_SLOTS_FILE, JSON.stringify(this.dynamicSlots));
+    this.dynamicSlotEdit = -1;
+    if (this.wallpaperDynamic) {
+      this.lastWallpaperBucket = -1;
+      this.tickDynamicWallpaper();
+    }
+    this.notify('动态壁纸已恢复官方预设');
+  }
+
+  private setDynamicWallpaper(enabled: boolean): void {
+    this.wallpaperDynamic = enabled;
+    AppStorage.setOrCreate('duo_wallpaper_dynamic', enabled);
+    if (enabled) {
+      this.lastWallpaperBucket = -1;
+      this.tickDynamicWallpaper();
+      this.notify(`动态壁纸已开启 · 当前${this.dynamicBucketLabel()}`);
+    } else {
+      void this.persistWallpaper(this.wallpaper);
+      this.notify('动态壁纸已关闭 · 保留当前壁纸');
+    }
+  }
+
+  private switchWallpaper(name: string): void {
+    if (name === this.wallpaper) {
+      return;
+    }
+    this.wallpaperPrev = this.wallpaper;
+    this.wallpaper = name;
+    this.wallpaperBlend = 0;
+    setTimeout(() => {
+      if (this.destroyed) {
+        return;
+      }
+      animateTo({
+        duration: 1500,
+        curve: Curve.EaseInOut,
+        onFinish: () => {
+          this.wallpaperPrev = '';
+          this.wallpaperBlend = 1;
+        }
+      }, () => {
+        this.wallpaperBlend = 1;
+      });
+    }, 40);
+  }
+
+  private loadDockKeys(): void {
+    try {
+      const raw = this.readStateFile(DOCK_STATE_FILE);
+      if (raw.length === 0) {
+        return;
+      }
+      const parsed: string[] = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        this.dockKeys = parsed;
+        AppStorage.setOrCreate<string[]>('duo_dock_keys', parsed);
+      }
+    } catch (error) {
+    }
+  }
+
   private async loadWallpaperStore(): Promise<void> {
     try {
       const store = await this.wpStorePromise;
@@ -14281,6 +17576,11 @@ struct EntryView {
         return;
       }
       const name = stored === 'wp-11.jpg' ? DEFAULT_WALLPAPER : stored;
+      if (this.wallpaperDynamic) {
+        this.lastWallpaperBucket = -1;
+        this.tickDynamicWallpaper();
+        return;
+      }
       const index = this.wallpapers.indexOf(name);
       if (index >= 0) {
         this.wallpaperIndex = index;
@@ -14297,14 +17597,20 @@ struct EntryView {
       return;
     }
     if (index === this.wallpaperIndex && this.wallpaper === this.wallpapers[index]) {
-      this.notify('当前壁纸已在使用');
+      if (this.wallpaperDynamic) {
+        this.setDynamicWallpaper(false);
+      } else {
+        this.notify('当前壁纸已在使用');
+      }
       return;
     }
+    this.wallpaperDynamic = false;
+    AppStorage.setOrCreate('duo_wallpaper_dynamic', false);
     this.wallpaperIndex = index;
-    this.wallpaper = this.wallpapers[index];
     AppStorage.setOrCreate('duo_wallpaper_index', index);
-    this.persistWallpaper(this.wallpaper);
-    this.syncSystemWallpaper(this.wallpaper);
+    this.persistWallpaper(this.wallpapers[index]);
+    this.switchWallpaper(this.wallpapers[index]);
+    this.syncSystemWallpaper(this.wallpapers[index]);
     this.notify(`壁纸已更换 · ${index + 1}/${this.wallpapers.length}`);
   }
 
@@ -14335,26 +17641,30 @@ struct EntryView {
 
   private syncSystemWallpaper(name: string): void {
     try {
-      getContext(this).resourceManager.getRawFd(name).then((raw) => {
+      getContext(this).resourceManager.getRawFileContent(name).then((data: Uint8Array) => {
         try {
-          const source = image.createImageSource(raw.fd);
+          const buffer: ArrayBuffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+          const source = image.createImageSource(buffer);
           source.createPixelMap().then((pixelMap: image.PixelMap) => {
             wallpaper.setImage(pixelMap, wallpaper.WallpaperType.WALLPAPER_SYSTEM).then(() => {
               return wallpaper.setImage(pixelMap, wallpaper.WallpaperType.WALLPAPER_LOCKSCREEN);
             }).then(() => {
               hilog.info(0x0000, 'duo-wallpaper', 'lock and home wallpaper synced: %{public}s', name);
+              this.wallpaperSyncState = '锁屏壁纸已同步 · 下次开机生效';
               try {
                 source.release();
               } catch (error) {
               }
             }).catch((err: BusinessError) => {
               hilog.warn(0x0000, 'duo-wallpaper', 'wallpaper sync refused: %{public}d', err.code);
+              this.wallpaperSyncState = `锁屏同步失败 ${err.code}`;
               try {
                 source.release();
               } catch (error) {
               }
             });
           }).catch(() => {
+            this.wallpaperSyncState = '锁屏同步失败：图片解码';
           });
         } catch (error) {
         }
@@ -14643,6 +17953,36 @@ struct EntryView {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
         .width('100%')
         .margin({ top: 0 })
+
+      Row({ space: this.px(6) }) {
+        ForEach((note.tags ?? []).slice(0, 3), (tag: string) => {
+          Text(`#${tag}`)
+            .fontSize(9)
+            .fontColor('#D9E4FF')
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(7)
+            .backgroundColor('#24FFFFFF')
+        }, (tag: string) => `card-tag-${note.id}-${tag}`)
+        if ((note.todos ?? []).length > 0) {
+          Text(`待办 ${(note.todos ?? []).length}`)
+            .fontSize(9)
+            .fontColor('#FFE6B3')
+            .padding({ left: 6, right: 6, top: 2, bottom: 2 })
+            .borderRadius(7)
+            .backgroundColor('#2EFFFFFF')
+        }
+        Blank()
+        Text('AI 扩写')
+          .fontSize(10)
+          .fontColor('#FFFFFF')
+          .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+          .borderRadius(8)
+          .backgroundColor('#3D6FA8FF')
+          .onClick(() => this.expandCapsule(note))
+      }
+      .width('100%')
+      .margin({ top: 7 })
+      .alignItems(VerticalAlign.Center)
 
       Row() {
         Row() {
@@ -15247,7 +18587,7 @@ struct EntryView {
             .fontSize(22)
             .fontColor(PANEL_INK)
             .fontWeight(FontWeight.Medium)
-          Text('坚果 R1 官方 TNT 壁纸 · 不支持自定义图片')
+          Text('坚果 R1 官方 TNT 壁纸 · 动态四时段可自选')
             .fontSize(11)
             .fontColor(PANEL_MUTED)
             .margin({ top: 4 })
@@ -15272,35 +18612,118 @@ struct EntryView {
       }
       .width('100%')
 
+      Row() {
+        Column() {
+          Row({ space: this.px(6) }) {
+            Text('动态壁纸')
+              .fontSize(this.px(14))
+              .fontColor(PANEL_INK)
+              .fontWeight(FontWeight.Medium)
+            Text(this.wallpaperDynamic ? '使用中' : '已关闭')
+              .fontSize(this.px(9))
+              .fontColor(this.wallpaperDynamic ? '#FFFFFF' : PANEL_FAINT)
+              .backgroundColor(this.wallpaperDynamic ? '#C25B6FD8' : '#0F000000')
+              .borderRadius(this.px(7))
+              .padding({ left: this.px(6), right: this.px(6), top: this.px(2), bottom: this.px(2) })
+          }
+          Row({ space: this.px(12) }) {
+            ForEach(['清晨', '白天', '黄昏', '夜晚'], (label: string, i: number) => {
+              Text(label)
+                .fontSize(this.px(10))
+                .fontColor(this.wallpaperDynamic && this.dynamicWallpaperBucket() === i ? '#5B6FD8' : PANEL_MUTED)
+                .fontWeight(this.wallpaperDynamic && this.dynamicWallpaperBucket() === i ?
+                  FontWeight.Medium : FontWeight.Normal)
+            }, (label: string) => label)
+          }
+          .margin({ top: this.px(5) })
+          Text('随一天光线自动切换 · 1.5 秒交叉淡入')
+            .fontSize(this.px(10))
+            .fontColor(PANEL_FAINT)
+            .margin({ top: this.px(4) })
+        }
+        .alignItems(HorizontalAlign.Start)
+        .layoutWeight(1)
+        Toggle({ type: ToggleType.Switch, isOn: this.wallpaperDynamic })
+          .selectedColor('#5B6FD8')
+          .switchPointColor('#FFFFFF')
+          .onChange((isOn: boolean) => this.setDynamicWallpaper(isOn))
+      }
+      .width('100%')
+      .padding({ left: this.px(14), right: this.px(10), top: this.px(10), bottom: this.px(10) })
+      .margin({ top: this.px(14) })
+      .borderRadius(this.px(14))
+      .backgroundColor('#12FFFFFF')
+      .border({ width: 1, color: '#33FFFFFF' })
+
+      Row({ space: this.px(10) }) {
+        ForEach([0, 1, 2, 3], (slot: number) => {
+          Column() {
+            Stack({ alignContent: Alignment.BottomEnd }) {
+              Image($rawfile(this.slotWallpaper(slot)))
+                .width(this.px(this.compact() ? 78 : 108))
+                .height(this.px(this.compact() ? 44 : 61))
+                .borderRadius(this.px(7))
+                .objectFit(ImageFit.Cover)
+                .border({
+                  width: this.px(2),
+                  color: this.wallpaperDynamic && this.dynamicWallpaperBucket() === slot ?
+                    '#E65B7BD5' : '#00000000'
+                })
+              Text('更换')
+                .fontSize(this.px(8))
+                .fontColor('#FFFFFF')
+                .backgroundColor('#A6000000')
+                .borderRadius(this.px(5))
+                .padding({ left: this.px(4), right: this.px(4), top: this.px(1), bottom: this.px(1) })
+                .margin({ right: this.px(3), bottom: this.px(3) })
+            }
+            Text(this.dynamicSlotLabel(slot))
+              .fontSize(this.px(9.5))
+              .fontColor(this.wallpaperDynamic && this.dynamicWallpaperBucket() === slot ?
+                '#5B6FD8' : PANEL_MUTED)
+              .margin({ top: this.px(3) })
+          }
+          .onClick(() => { this.dynamicSlotEdit = slot; })
+        }, (slot: number) => `dyn-slot-${slot}`)
+      }
+      .width('100%')
+      .margin({ top: this.px(10) })
+
+      Text(this.wallpaperSyncState.length > 0 ? this.wallpaperSyncState : '锁屏壁纸在开机时与桌面同步')
+        .fontSize(this.px(9.5))
+        .fontColor(PANEL_FAINT)
+        .margin({ top: this.px(6) })
+
+      if (this.dynamicSlotEdit >= 0) {
+        Row() {
+          Text(`为「${this.dynamicSlotLabel(this.dynamicSlotEdit)}」选择一张壁纸`)
+            .fontSize(this.px(12))
+            .fontColor(PANEL_INK)
+          Blank()
+          Button('恢复官方预设')
+            .onClick(() => this.resetDynamicSlots())
+            .fontSize(10)
+            .height(28)
+            .backgroundColor('#0F000000')
+            .fontColor(PANEL_INK)
+            .borderRadius(8)
+            .margin({ right: this.px(8) })
+          Button('返回')
+            .onClick(() => { this.dynamicSlotEdit = -1; })
+            .fontSize(10)
+            .height(28)
+            .backgroundColor('#0F000000')
+            .fontColor(PANEL_INK)
+            .borderRadius(8)
+        }
+        .width('100%')
+        .margin({ top: this.px(12) })
+      }
+
       Scroll() {
         Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start, alignItems: ItemAlign.Start }) {
           ForEach(this.wallpapers, (name: string, index: number) => {
-            Column() {
-              Stack({ alignContent: Alignment.TopEnd }) {
-                Image($rawfile(name))
-                  .width(this.px(this.compact() ? 104 : 172))
-                  .height(this.px(this.compact() ? 59 : 97))
-                  .borderRadius(this.px(9))
-                  .objectFit(ImageFit.Cover)
-                  .border({
-                    width: this.px(2),
-                    color: index === this.wallpaperIndex ? '#E65B7BD5' : '#00000000'
-                  })
-                  .shadow({ radius: this.px(7), color: '#40000000', offsetX: 0, offsetY: this.px(3) })
-                if (index === this.wallpaperIndex) {
-                  Text('使用中')
-                    .fontSize(this.px(9))
-                    .fontColor('#FFFFFF')
-                    .backgroundColor('#C25B6FD8')
-                    .borderRadius(this.px(7))
-                    .padding({ left: this.px(6), right: this.px(6), top: this.px(3), bottom: this.px(3) })
-                    .margin({ top: this.px(6), right: this.px(6) })
-                }
-              }
-            }
-            .width(this.px(this.compact() ? 104 : 172))
-            .margin({ right: this.px(11), bottom: this.px(11) })
-            .onClick(() => this.applyWallpaper(index))
+            this.wallpaperThumb(name, index)
           }, (name: string) => name)
         }
         .width('100%')
@@ -15310,7 +18733,7 @@ struct EntryView {
       .scrollBar(BarState.Off)
       .margin({ top: 18 })
 
-      Text('壁纸与桌面同源：切换后写入本机设置，重启后锁屏与桌面保持同一张。')
+      Text('动态壁纸按清晨、白天、黄昏、夜晚自动切换，四个时段均可自选；手动选择任意壁纸即关闭动态并写入本机设置。')
         .fontSize(10)
         .fontColor(PANEL_FAINT)
         .margin({ top: 10 })
@@ -15325,6 +18748,49 @@ struct EntryView {
     .border({ width: 1, color: '#66FFFFFF' })
     .shadow({ radius: 40, color: '#99000000', offsetX: 0, offsetY: 20 })
     .hitTestBehavior(HitTestMode.Default)
+  }
+
+  private wallpaperMarked(index: number): boolean {
+    if (this.dynamicSlotEdit >= 0) {
+      return this.wallpapers[index] === this.slotWallpaper(this.dynamicSlotEdit);
+    }
+    return index === this.wallpaperIndex;
+  }
+
+  @Builder
+  private wallpaperThumb(name: string, index: number) {
+    Column() {
+      Stack({ alignContent: Alignment.TopEnd }) {
+        Image($rawfile(name))
+          .width(this.px(this.compact() ? 104 : 172))
+          .height(this.px(this.compact() ? 59 : 97))
+          .borderRadius(this.px(9))
+          .objectFit(ImageFit.Cover)
+          .border({
+            width: this.px(2),
+            color: this.wallpaperMarked(index) ? '#E65B7BD5' : '#00000000'
+          })
+          .shadow({ radius: this.px(7), color: '#40000000', offsetX: 0, offsetY: this.px(3) })
+        if (this.wallpaperMarked(index)) {
+          Text(this.dynamicSlotEdit >= 0 ? '已选' : '使用中')
+            .fontSize(this.px(9))
+            .fontColor('#FFFFFF')
+            .backgroundColor('#C25B6FD8')
+            .borderRadius(this.px(7))
+            .padding({ left: this.px(6), right: this.px(6), top: this.px(3), bottom: this.px(3) })
+            .margin({ top: this.px(6), right: this.px(6) })
+        }
+      }
+    }
+    .width(this.px(this.compact() ? 104 : 172))
+    .margin({ right: this.px(11), bottom: this.px(11) })
+    .onClick(() => {
+      if (this.dynamicSlotEdit >= 0) {
+        this.setDynamicSlot(this.dynamicSlotEdit, name);
+      } else {
+        this.applyWallpaper(index);
+      }
+    })
   }
 
   @Builder
@@ -15692,6 +19158,40 @@ struct EntryView {
         .layoutWeight(1)
         .scrollBar(BarState.Off)
 
+        Row({ space: 6 }) {
+          Text('场景')
+            .fontSize(9)
+            .fontColor(PANEL_FAINT)
+          Text('编码')
+            .fontSize(9)
+            .fontColor(PANEL_INK)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(8)
+            .backgroundColor('#14000000')
+            .onClick(() => this.applyScene('code'))
+          Text('设计')
+            .fontSize(9)
+            .fontColor(PANEL_INK)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(8)
+            .backgroundColor('#14000000')
+            .onClick(() => this.applyScene('design'))
+          Text('写作')
+            .fontSize(9)
+            .fontColor(PANEL_INK)
+            .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+            .borderRadius(8)
+            .backgroundColor('#14000000')
+            .onClick(() => this.applyScene('write'))
+          Blank()
+          Text('说一句跨应用指令试试')
+            .fontSize(9)
+            .fontColor(PANEL_FAINT)
+        }
+        .width('100%')
+        .margin({ top: 8 })
+        .alignItems(VerticalAlign.Center)
+
         TextInput({ placeholder: this.voiceRecording ? '正在录音，松开结束' : '输入消息…', text: this.aiDraft })
           .width('100%')
           .height(46)
@@ -16051,10 +19551,19 @@ struct EntryView {
 
   build() {
     Stack() {
+      if (this.wallpaperPrev.length > 0) {
+        Image($rawfile(this.wallpaperPrev))
+          .width('100%')
+          .height('100%')
+          .objectFit(ImageFit.Cover)
+          .interpolation(ImageInterpolation.High)
+      }
       Image($rawfile(this.wallpaper))
         .width('100%')
         .height('100%')
         .objectFit(ImageFit.Cover)
+        .interpolation(ImageInterpolation.High)
+        .opacity(this.wallpaperPrev.length > 0 ? this.wallpaperBlend : 1)
 
       if (this.darkOn) {
         Column()
@@ -16087,7 +19596,6 @@ struct EntryView {
             }
             .width('100%')
             .justifyContent(FlexAlign.Center)
-            .padding({ top: this.px(this.dockAtTop() ? TNT_DOCK_CELL_H : 0) })
             Blank()
           }
           .width('100%')
@@ -16097,20 +19605,6 @@ struct EntryView {
       }
       .width('100%')
       .height('100%')
-
-      if (this.overviewOpen) {
-        this.overviewView()
-      }
-
-      if (this.tab === 'workspace' || this.tab === 'apps') {
-        Column() {
-          Blank()
-          this.bottomDock()
-        }
-        .width('100%')
-        .height('100%')
-        .hitTestBehavior(HitTestMode.Transparent)
-      }
 
       if (this.toast) {
         Text(this.toast)
@@ -16159,6 +19653,36 @@ struct EntryView {
           }
           .transition(r3Rise(46))
           .hitTestBehavior(HitTestMode.Default)
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      if (this.recentsOpen) {
+        Stack({ alignContent: Alignment.BottomStart }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#00000000')
+            .onClick(() => { this.recentsOpen = false; })
+          Column() { this.recentsPanel() }
+            .margin({ left: 12, bottom: 80 })
+            .transition(r3Rise(34))
+        }
+        .width('100%')
+        .height('100%')
+      }
+
+      if (this.trashOpen) {
+        Stack({ alignContent: Alignment.BottomStart }) {
+          Column()
+            .width('100%')
+            .height('100%')
+            .backgroundColor('#00000000')
+            .onClick(() => { this.trashOpen = false; })
+          Column() { this.trashPanel() }
+            .margin({ left: 12, bottom: 80 })
+            .transition(r3Rise(34))
         }
         .width('100%')
         .height('100%')
@@ -16223,7 +19747,7 @@ struct EntryView {
       }
 
       if (this.controlOpen) {
-        Stack({ alignContent: this.dockAtTop() ? Alignment.TopStart : Alignment.BottomStart }) {
+        Stack({ alignContent: Alignment.BottomStart }) {
           Column()
             .width('100%')
             .height('100%')
@@ -16237,8 +19761,8 @@ struct EntryView {
           }
           .padding({
             left: this.px(18),
-            top: this.px(this.dockAtTop() ? TNT_DOCK_CELL_H + 10 : 10),
-            bottom: this.px(this.dockAtTop() ? 10 : TNT_DOCK_CELL_H + 16)
+            top: 10,
+            bottom: this.px(TNT_DOCK_CELL_H + 16)
           })
           .transition(r3SlideX(-28))
           .hitTestBehavior(HitTestMode.Default)
@@ -16382,29 +19906,15 @@ struct EntryView {
         .height('100%')
       }
 
-      if (this.dockAtTop()) {
-        Column() {
-          this.topDock()
-          Row() {
-            Text('一步 · 拖到应用直接打开，放到空白处收进胶囊 · 松手收起')
-              .fontSize(10)
-              .fontColor('#DCD8D0')
-              .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-              .borderRadius(11)
-              .backgroundColor('#B215181D')
-              .border({ width: 1, color: PANEL_LINE })
+      if (this.oneStepOpen) {
+        Stack({ alignContent: Alignment.TopEnd }) {
+          Column() {
+            this.oneStepPanel()
           }
-          .width('100%')
-          .justifyContent(FlexAlign.Center)
-          .margin({ top: this.px(10) })
-          Blank()
+          .hitTestBehavior(HitTestMode.Default)
         }
         .width('100%')
         .height('100%')
-        .allowDrop([UTD.UniformDataType.PLAIN_TEXT, UTD.UniformDataType.FILE])
-        .onDrop((event?: DragEvent) => {
-          void this.dropIntoCapsule(event);
-        })
         .hitTestBehavior(HitTestMode.Transparent)
       }
 
@@ -16435,22 +19945,128 @@ struct EntryView {
         .height('100%')
       }
 
+      if (this.snapZone > 0) {
+        Column()
+          .width(this.snapPreviewWidth())
+          .height(this.snapPreviewHeight())
+          .position({ x: this.snapPreviewX(), y: this.snapPreviewY() })
+          .borderRadius(this.px(14))
+          .backgroundColor('#1F3D7BF7')
+          .border({ width: 2, color: '#B33D7BF7' })
+          .shadow({ radius: this.px(30), color: '#4D3D7BF7', offsetX: 0, offsetY: 0 })
+          .transition(r3Fade())
+          .hitTestBehavior(HitTestMode.None)
+      }
+
       if (this.smApp !== 'none') {
         Stack({ alignContent: Alignment.Center }) {
           Column()
             .width('100%')
             .height('100%')
             .backgroundColor(Color.Transparent)
-            .onClick(() => this.closeSmartisan())
+            .onClick(() => {
+              // The hot-corner dwell-release lands here too: the touch went
+              // down before the overview was up, so ignore fresh releases.
+              if (Date.now() - this.overviewOpenedAt < 1500) {
+                return;
+              }
+              hilog.info(0x0000, 'R3ONE', 'sm backdrop close app=' + this.smApp);
+              this.closeSmartisan();
+            })
           Column() {
             this.smWindow()
           }
           .offset({ x: this.smWinX, y: this.smWinY })
-          .transition(r3Genie())
           .hitTestBehavior(HitTestMode.Default)
+          if (this.sceneSplit.length > 0) {
+            Column() {
+              this.sceneCompanion()
+            }
+            .offset({ x: this.sceneCompanionX(), y: 0 })
+            .hitTestBehavior(HitTestMode.Default)
+          }
         }
         .width('100%')
         .height('100%')
+      }
+
+      if (this.overviewOpen) {
+        this.overviewView()
+      }
+
+      if (this.tab === 'workspace' || this.tab === 'apps') {
+        Column() {
+          Blank()
+          this.bottomDock()
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.Transparent)
+      }
+
+      if (this.powerOpen) {
+        this.powerDialog()
+      }
+
+      if (this.stageRailOpen) {
+        Column() {
+          this.stageRailView()
+        }
+        .position({ x: this.px(10), y: this.px(72) })
+      }
+
+      Column({ space: this.px(3) }) {
+        Column()
+          .width(this.px(7))
+          .height(this.px(2.2))
+          .borderRadius(this.px(1.1))
+          .backgroundColor(this.stageRailOpen ? '#F0FFFFFF' : '#B33A4048')
+        Column()
+          .width(this.px(11))
+          .height(this.px(2.2))
+          .borderRadius(this.px(1.1))
+          .backgroundColor(this.stageRailOpen ? '#D8FFFFFF' : '#8C3A4048')
+        Column()
+          .width(this.px(11))
+          .height(this.px(2.2))
+          .borderRadius(this.px(1.1))
+          .backgroundColor(this.stageRailOpen ? '#B8FFFFFF' : '#663A4048')
+      }
+      .width(this.px(20))
+      .height(this.px(52))
+      .justifyContent(FlexAlign.Center)
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.stageRailOpen ? '#C43D7BF7' : (this.stageHandleHot ? '#66FFFFFF' : '#40FFFFFF'))
+      .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
+      .borderRadius({ topRight: this.px(9), bottomRight: this.px(9) })
+      .border({ width: { top: 1, bottom: 1, right: 1 }, color: '#59FFFFFF' })
+      .shadow({ radius: this.px(10), color: '#29000000', offsetX: this.px(2), offsetY: this.px(3) })
+      .position({ x: this.px(36), y: Math.round((this.screenHeight - this.px(52)) / 2) })
+      .visibility(this.controlOpen || this.recentsOpen || this.powerOpen ? Visibility.Hidden : Visibility.Visible)
+      .animation({ duration: 150, curve: Curve.EaseOut })
+      .onHover((hot: boolean) => {
+        this.stageHandleHot = hot;
+      })
+      .onClick(() => {
+        hilog.info(0x0000, 'R3EDGE', 'stage handle click open=' + (this.stageRailOpen ? 1 : 0));
+        this.toggleStageRail();
+      })
+
+      if (this.cornerHot) {
+        Circle()
+          .width(this.px(64))
+          .height(this.px(64))
+          .fill('#22FFFFFF')
+          .position({ x: -this.px(18), y: -this.px(18) })
+          .transition(r3Fade())
+          .hitTestBehavior(HitTestMode.None)
+        Circle()
+          .width(this.px(40))
+          .height(this.px(40))
+          .fill('#33FFFFFF')
+          .position({ x: -this.px(10), y: -this.px(10) })
+          .transition(r3Fade())
+          .hitTestBehavior(HitTestMode.None)
       }
     }
     .width('100%')
@@ -16461,7 +20077,7 @@ struct EntryView {
         const startX = event.fingerList && event.fingerList.length > 0 ? event.fingerList[0].globalX : -1;
         this.leftSwipeStartX = startX;
         this.leftSwipeActive = startX >= 0 && startX < 48 && !this.controlOpen;
-        hilog.info(0x0000, 'R3EDGE', 'panStart x=%{public}f active=%{public}d', startX, this.leftSwipeActive ? 1 : 0);
+        hilog.info(0x0000, 'R3EDGE', 'panStart x=' + startX + ' active=' + (this.leftSwipeActive ? 1 : 0));
       })
       .onActionUpdate((event: GestureEvent) => {
         if (this.leftSwipeActive && event.offsetX > 60) {
@@ -16475,17 +20091,25 @@ struct EntryView {
     .onTouch((event: TouchEvent) => {
       this.handlePadGesture(event);
       this.handleAiEdgeSwipe(event);
+      this.updateHotCornerTouch(event);
     })
     .onMouse((event: MouseEvent) => {
-      hilog.info(0x0000, 'R3EDGE', 'mouse action=%{public}d x=%{public}f y=%{public}f',
-        event.action as number, event.x, event.y);
+      hilog.info(0x0000, 'R3EDGE', 'mouse action=' + (event.action as number) +
+        ' x=' + event.x + ' y=' + event.y + ' wx=' + event.windowX + ' wy=' + event.windowY);
       if (event.action === MouseAction.Press && event.x < 48 && !this.controlOpen) {
         this.edgeMouseActive = true;
       } else if (event.action === MouseAction.Move && this.edgeMouseActive && event.x > 100) {
         this.edgeMouseActive = false;
-        this.openControlPanel();
+        if (!this.overviewOpen) {
+          this.openControlPanel();
+        }
       } else if (event.action === MouseAction.Release) {
         this.edgeMouseActive = false;
+      }
+      if (event.action === MouseAction.Move) {
+        this.updateHotCorner(event.x <= 14 && event.y <= 14 && !this.overviewOpen &&
+          !this.stageRailOpen && !this.controlOpen && !this.aiPanelMounted &&
+          !this.smDragging && !this.sysDragging);
       }
     })
     .allowDrop([UTD.UniformDataType.PLAIN_TEXT, UTD.UniformDataType.FILE])
