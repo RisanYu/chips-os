@@ -1,7 +1,0 @@
-on post-fs-data
-    start hw_coldplug
-
-service hw_coldplug /system/bin/sh /vendor/bin/hw-coldplug.sh
-    class late_start
-    oneshot
-    disabled

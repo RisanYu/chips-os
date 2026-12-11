@@ -13,10 +13,11 @@ STAGE=/home/duo/r3-hw-stage
 FW_ITEMS=(
   WHENCE LICENSE LICEN[CS]E.*
   regulatory.db regulatory.db.p7s
-  i915 amdgpu radeon nouveau nvidia
+  i915 amdgpu radeon nouveau
+  nvidia/gm10x nvidia/gm20x nvidia/gp10x nvidia/gp102 nvidia/gv100 nvidia/tu10x nvidia/tu102
   'intel/ibt-*' intel/sof intel/sof-tplg
   'iwlwifi-*.ucode'
-  ath10k ath11k ath9k_htc 'ath3k-*.fw' ar3k 'ar7010*.fw' 'ar9170*.fw' 'carl9170*.fw' 'htc_7010*.fw' 'htc_9271*.fw'
+  ath10k ath11k/QCA6390 ath11k/WCN6855 ath9k_htc 'ath3k-*.fw' ar3k 'ar7010*.fw' 'ar9170*.fw' 'carl9170*.fw' 'htc_7010*.fw' 'htc_9271*.fw'
   rtw88 rtw89 rtlwifi rtl_bt rtl_nic
   mt76 mt7650.bin mt7662.bin mt7662u.bin mt7610.bin mt76x0.bin mt76x2.bin mt7925
   brcm qca mediatek mrvl ti-connectivity zd1211
@@ -37,13 +38,13 @@ cp -a "$HW/lib/modules/$KVER" "$ROOT/vendor/lib/modules/"
   cd "$FW"
   for item in "${FW_ITEMS[@]}"; do
     for path in $item; do
-      [ -e "$path" ] && cp -a --parents "$path" "$ROOT/vendor/firmware/"
+      if [ -e "$path" ]; then cp -a --parents "$path" "$ROOT/vendor/firmware/"; fi
     done
   done
 )
 cp "$REPO/scripts/hw/hw-coldplug.sh" "$ROOT/vendor/bin/hw-coldplug.sh"
 chmod 755 "$ROOT/vendor/bin/hw-coldplug.sh"
-cp "$REPO/scripts/hw/hw-coldplug.rc" "$ROOT/vendor/etc/init/hw-coldplug.rc"
+cp "$REPO/scripts/hw/hw-coldplug.cfg" "$ROOT/vendor/etc/init/hw-coldplug.cfg"
 
 python3 - "$HW/lib/modules/$KVER" "$ROOT/vendor/bin/hw-modalias.map" <<'PY'
 import sys
@@ -107,16 +108,17 @@ fi
 
 echo "== vendor"
 sudo -n rm -rf /mnt/hw7/lib/modules /mnt/hw7/firmware
+sudo -n mkdir -p /mnt/hw7/lib/modules /mnt/hw7/bin /mnt/hw7/etc
 sudo -n cp -a "$ROOT/vendor/lib/modules/." /mnt/hw7/lib/modules/
 sudo -n cp -a "$ROOT/vendor/firmware" /mnt/hw7/
 sudo -n cp -a "$ROOT/vendor/bin/hw-coldplug.sh" "$ROOT/vendor/bin/hw-modalias.map" /mnt/hw7/bin/
-sudo -n cp -a "$ROOT/vendor/etc/init/hw-coldplug.rc" /mnt/hw7/etc/init/
-sudo -n chown -R 0:0 /mnt/hw7/lib/modules /mnt/hw7/firmware /mnt/hw7/bin/hw-coldplug.sh /mnt/hw7/bin/hw-modalias.map /mnt/hw7/etc/init/hw-coldplug.rc
+sudo -n chown -R 0:0 /mnt/hw7/lib/modules /mnt/hw7/firmware /mnt/hw7/bin/hw-coldplug.sh /mnt/hw7/bin/hw-modalias.map
 
-echo "== /lib symlinks in the system partition"
-sudo -n mkdir -p /mnt/hw6/lib
-[ -e /mnt/hw6/lib/modules ] || sudo -n ln -s /vendor/lib/modules /mnt/hw6/lib/modules
-[ -e /mnt/hw6/lib/firmware ] || sudo -n ln -s /vendor/firmware /mnt/hw6/lib/firmware
+echo "== init service (JSON config imported by /system/etc/init.cfg)"
+sudo -n cp -a "$ROOT/vendor/etc/init/hw-coldplug.cfg" /mnt/hw7/etc/init.hw.cfg
+sudo -n chown 0:0 /mnt/hw7/etc/init.hw.cfg
+sudo -n python3 "$REPO/scripts/hw/init_import.py" /mnt/hw6/system/etc/init.cfg
+
 sync
 df -h /mnt/hw1 /mnt/hw6 /mnt/hw7 | awk '{print $1, $4, $5, $6}'
 echo HW_OVERLAY_DONE

@@ -1,7 +1,8 @@
 #!/system/bin/sh
 # Coldplug for the x86 image: OpenHarmony has no udev, so kernel modules are matched by hand.
 # Each present device exposes a modalias under /sys; hw-modalias.map (generated from modules.alias
-# at image build time) maps it to a module, and modules.dep supplies the load order.
+# at image build time) maps it to a module, and modules.dep supplies dependencies.
+# Pure shell on purpose: the guest toybox grep/tr are unreliable on this image.
 KVER=$(uname -r)
 MODDIR=/vendor/lib/modules/$KVER
 DEP="$MODDIR/modules.dep"
@@ -17,54 +18,85 @@ if [ ! -f "$DEP" ] || [ ! -f "$ALIAS_MAP" ]; then
 fi
 . "$ALIAS_MAP"
 
+# Prefer the firmware bundled in /vendor for every request made from here on.
+# Early built-in drivers keep using the initramfs copy of /lib/firmware.
+if [ -w /sys/module/firmware_class/parameters/path ]; then
+  echo /vendor/firmware > /sys/module/firmware_class/parameters/path
+  echo "firmware path: $(cat /sys/module/firmware_class/parameters/path)"
+fi
+
 loaded() {
-  grep -q "^$1 " /proc/modules
+  case "$MODULES" in
+    *"$1 "*) return 0 ;;
+  esac
+  return 1
 }
 
-# $1: path relative to MODDIR, e.g. kernel/drivers/gpu/drm/amdgpu/amdgpu.ko
+dep_line() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      "$1":*) echo "${line#*:}"; return 0 ;;
+    esac
+  done < "$DEP"
+  return 1
+}
+
+find_file() {
+  local line
+  while IFS= read -r line; do
+    case "$line" in
+      *"/$1.ko":*) echo "${line%%:*}"; return 0 ;;
+    esac
+  done < "$DEP"
+  return 1
+}
+
 load_one() {
-  path="$1"
-  base=$(basename "$path")
-  name=$(echo "$base" | sed 's/\.ko\(\.[a-z]*\)\{0,1\}$//')
+  local path="$1" base name deps dep
+  base=${path##*/}
+  name=${base%.ko}
   loaded "$name" && return 0
-  line=$(grep -m1 "^$path:" "$DEP")
-  [ -n "$line" ] || return 1
-  deps=${line#*:}
+  deps=$(dep_line "$path") || return 1
   for dep in $deps; do
     load_one "$dep"
   done
   if insmod "$MODDIR/$path"; then
     echo "loaded $base"
+    MODULES=$(cat /proc/modules)
   else
     echo "FAILED $base"
   fi
 }
 
+load_module() {
+  local file
+  file=$(find_file "$1") || return 1
+  load_one "$file"
+}
+
 if [ -f "$EXTRA" ]; then
-  while read -r mod; do
+  while IFS= read -r mod; do
     [ -n "$mod" ] || continue
-    line=$(grep -m1 "/${mod}.ko" "$DEP")
-    [ -n "$line" ] && load_one "${line%%:*}"
+    load_module "$mod"
   done < "$EXTRA"
 fi
 
 round=0
 while [ "$round" -lt 4 ]; do
   round=$((round + 1))
-  before=$(wc -l < /proc/modules)
-  find /sys/devices -name modalias 2>/dev/null | while read -r f; do
+  before=$(cat /proc/modules | wc -l)
+  find /sys/devices -name modalias 2>/dev/null | while IFS= read -r f; do
     m=$(cat "$f" 2>/dev/null)
     [ -n "$m" ] || continue
     mod=$(hw_alias_module "$m")
     [ -n "$mod" ] || continue
-    mod=$(echo "$mod" | tr '_' '-')
-    line=$(grep -m1 "/$mod\.ko" "$DEP")
-    [ -n "$line" ] || continue
-    load_one "${line%%:*}"
+    mod=${mod//_/-}
+    load_module "$mod"
   done
-  after=$(wc -l < /proc/modules)
+  after=$(cat /proc/modules | wc -l)
   echo "round $round: $before -> $after modules"
   [ "$after" -gt "$before" ] || break
   sleep 1
 done
-echo "coldplug done: $(wc -l < /proc/modules) modules"
+echo "coldplug done: $(cat /proc/modules | wc -l) modules"
