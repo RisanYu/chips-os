@@ -59,8 +59,19 @@ sgdisk -p /dev/nvme0n1                 # 应显示 EFI System
 带 EFI 引导修复的完整镜像由 `scripts/efi/build-uefi-image-wsl.sh` 产出
 （stage16 → 硬件使能 → 当前 launcher HAP → EFI 修复 → 分卷 + 校验）。
 
+## 带 EFI 引导的完整镜像（已发布）
+
+Release [`v0.3.1-revolution-iii-uefi`](https://github.com/RisanYu/openharmony-tnt-desktop/releases/tag/v0.3.1-revolution-iii-uefi)：
+
+- `rev3-uefi-x86_64.img` = 8,589,934,592 B，sha256 `a2242e47348955c7fca5afe65d3945cb5e38b99fc30406ae6c0c43cf3e66390e`
+- 分卷 1800 MB × 4 + 1,040,187,392 B（`…img.part0` … `part4`），公开 digest 与本地 `SHA256SUMS.txt` **逐块核对一致**
+- 组装：`cat …part0 …part1 …part2 …part3 …part4 > rev3-uefi-x86_64.img && sha256sum -c SHA256SUMS.txt`
+- 内容：stage16 → 6.6.22 内核 + 359 模块 + 341 MB 固件 + 冷插 → 多窗口 launcher HAP（`ac59a518…`）→ EFI 修复
+- 构建脚本：`scripts/efi/build-uefi-image-wsl.sh`（`resume` 参数可跳过前两步）；
+  发布脚本：`scripts/efi/publish-uefi-image-wsl.sh`（资源必须用 `curl -T` 流式 PUT，
+  `--data-binary` 会把 1.8 GiB 全读进内存直接 out of memory）
+
 ## 还没做
 
-- 交付镜像（v0.3.0-revolution-iii 的 5 个分卷）仍是未修类型码的版本；需要重出一版带 EFI 引导修复的镜像。
 - 真机 XPS 13 9343 的 UEFI 启动尚未实测（本机无法物理验证）。
 - 没有做 Secure Boot 签名（镜像里是未签名的 GRUB），要开 Secure Boot 需自签 MOK 或关闭该选项。
