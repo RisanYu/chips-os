@@ -49,10 +49,11 @@ existing() {
 upload() {
   local f="$1" name="$2" sz
   sz=$(stat -c %s "$f")
+  # -T streams the file (PUT); --data-binary would load the whole 1.8 GiB part into RAM and die
   for try in 1 2 3 4 5 6; do
     code=$(curl -sS --http1.1 -4 --max-time 3000 -o /tmp/uefi-asset-resp.json -w '%{http_code}' \
-      -X POST "$UP/releases/$RID/assets?name=$name" -H "Authorization: Bearer $GTOKEN" \
-      -H 'Content-Type: application/octet-stream' --data-binary @"$f")
+      -T "$f" "$UP/releases/$RID/assets?name=$name" -H "Authorization: Bearer $GTOKEN" \
+      -H 'Content-Type: application/octet-stream')
     if [ "$code" = "201" ]; then log "UPLOADED $name ($sz B) attempt $try"; return 0; fi
     if [ "$code" = "422" ]; then log "EXISTS $name"; return 0; fi
     log "retry $name attempt $try http=$code"
