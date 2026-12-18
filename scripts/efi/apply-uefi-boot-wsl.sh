@@ -8,7 +8,7 @@
 set -eu
 IMG="${1:?usage: apply-uefi-boot-wsl.sh <image-file>}"
 sudo -n modprobe nbd max_part=16 2>/dev/null || true
-sudo -n qemu-nbd -c /dev/nbd0 "$IMG"
+sudo -n qemu-nbd -f raw -c /dev/nbd0 "$IMG"
 trap 'sudo -n qemu-nbd -d /dev/nbd0 || true' EXIT
 # nbd needs a moment before the GPT is readable, otherwise sgdisk hits EINVAL on the MBR
 sleep 3

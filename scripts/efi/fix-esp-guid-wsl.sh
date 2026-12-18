@@ -12,7 +12,7 @@ case "$IMG" in
   *)    PATH_IN_WSL="$IMG" ;;
 esac
 sudo -n modprobe nbd max_part=16 2>/dev/null || true
-sudo -n qemu-nbd -c /dev/nbd0 "$PATH_IN_WSL"
+sudo -n qemu-nbd -f raw -c /dev/nbd0 "$PATH_IN_WSL"
 trap 'sudo -n qemu-nbd -d /dev/nbd0 || true' EXIT
 echo "before:"
 sudo -n sgdisk -i "$PART" /dev/nbd0 | grep -iE 'GUID code|type code' || true
