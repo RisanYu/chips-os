@@ -27,31 +27,31 @@ fi
 
 echo "== 3. launcher HAP =="
 sudo -n modprobe nbd max_part=16 2>/dev/null || true
-sudo -n qemu-nbd -f raw -c /dev/nbd1 "$IMG"
+sudo -n qemu-nbd -f raw -c /dev/nbd0 "$IMG"
 sleep 3
-for i in $(seq 1 20); do [ -b /dev/nbd1p6 ] && break; sleep 1; done
+for i in $(seq 1 20); do [ -b /dev/nbd0p6 ] && break; sleep 1; done
 sudo -n mkdir -p /mnt/rev3-p6
-sudo -n mount /dev/nbd1p6 /mnt/rev3-p6
+sudo -n mount /dev/nbd0p6 /mnt/rev3-p6
 sudo -n cp -f "$HAP" /mnt/rev3-p6/system/app/com.ohos.launcher/Launcher.hap
 sudo -n chmod 644 /mnt/rev3-p6/system/app/com.ohos.launcher/Launcher.hap
 sudo -n sha256sum /mnt/rev3-p6/system/app/com.ohos.launcher/Launcher.hap
 sudo -n umount /mnt/rev3-p6
-sudo -n qemu-nbd -d /dev/nbd1
+sudo -n qemu-nbd -d /dev/nbd0
 sync
 
 echo "== 4. EFI boot fixes =="
 bash "$REPO/scripts/efi/apply-uefi-boot-wsl.sh" "$IMG"
 
 echo "== 5. verify =="
-sudo -n qemu-nbd -f raw -c /dev/nbd1 "$IMG"
+sudo -n qemu-nbd -f raw -c /dev/nbd0 "$IMG"
 sleep 3
-sudo -n sgdisk -p /dev/nbd1 | sed -n '1,14p'
+sudo -n sgdisk -p /dev/nbd0 | sed -n '1,14p'
 sudo -n mkdir -p /mnt/rev3-esp
-sudo -n mount /dev/nbd1p1 /mnt/rev3-esp
+sudo -n mount /dev/nbd0p1 /mnt/rev3-esp
 sudo -n ls -la /mnt/rev3-esp/EFI/BOOT
 sudo -n grep -c 'console=ttyS0' /mnt/rev3-esp/EFI/BOOT/GRUB.CFG
 sudo -n umount /mnt/rev3-esp
-sudo -n qemu-nbd -d /dev/nbd1
+sudo -n qemu-nbd -d /dev/nbd0
 
 echo "== 6. publish artifacts =="
 mkdir -p "$OUT"
