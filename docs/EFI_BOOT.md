@@ -19,7 +19,7 @@ Revolution III 的 x86 镜像**已经带 GRUB 的 EFI 引导器**（`\EFI\BOOT\B
 | 引导链 | 不改任何东西，OVMF 直接引导 | `BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK"` → GRUB EFI → 6.6.22 内核（`dell_smbios`/RETBleed 日志）→ OH 用户态（HiLogAdapter） |
 | 问题 | 默认 `OpenHarmony` 条目只有 `console=tty0` | 串口看不到内核日志，排障困难 |
 | 修复 | `sgdisk -t 1:C12A7328-F81F-11D2-BA4B-00A0C93EC94D` + 给条目补 `console=ttyS0,115200n8` | 分区类型变为 EFI System；串口可见完整引导过程 |
-| 证据 | 修复后 OVMF 冷启动 | `.work/efi/serial-after.log`、`.work/efi/uefi-desktop.png`（UEFI 路径启动到桌面的 QMP 抓帧） |
+| 证据 | 修复后 OVMF 冷启动 | `.work/efi/serial-after.log`、`.work/efi/uefi-desktop.png`（1920×1080，UEFI 路径启动到 OH 锁屏：上滑解锁 / 09:19 / 2026年12月18日星期五 / 农历丙午年冬月初十） |
 
 `Linux version` 这类标记在日志里看不到是正常的：GRUB 条目带 `quiet`，KERN_INFO 级别被压掉了。
 
@@ -49,6 +49,15 @@ sgdisk -p /dev/nvme0n1                 # 应显示 EFI System
 
 重启进 BIOS/Boot Manager，应出现 "UEFI OS"/"OpenHarmony" 引导项。
 若仍没有，可在 BIOS 里手动指定 `\EFI\BOOT\BOOTX64.EFI`（部分 Dell 固件支持"选择引导文件"）。
+
+## 已发布的修复包
+
+`rev3-efi-boot-fix-20261218.zip`（3,889 B，sha256 `1ab7b620131f954cf714f38af49f8fc4ae05bf40b4fe55df0c893d72bdaf688a`）
+→ <https://github.com/RisanYu/openharmony-tnt-desktop/releases/tag/efi-boot-fix-20261218>
+内含 `fix-esp-guid-live-usb.sh`、已补串口输出的 `GRUB.CFG`、README 与 SHA256SUMS。
+
+带 EFI 引导修复的完整镜像由 `scripts/efi/build-uefi-image-wsl.sh` 产出
+（stage16 → 硬件使能 → 当前 launcher HAP → EFI 修复 → 分卷 + 校验）。
 
 ## 还没做
 
