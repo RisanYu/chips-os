@@ -20620,6 +20620,13 @@ struct EntryView {
                 this.raiseWin(w.app);
               }
             })
+            // the drag handler lived on the old single-window container; without this the
+            // per-record windows could be raised/minimised but never moved
+            .onTouch((event: TouchEvent) => {
+              if (w.app === this.smApp) {
+                this.handleSmWindowTouch(event);
+              }
+            })
           }, (w: SmWin) => `win-${w.id}-${w.app}`)
           if (this.sceneSplit.length > 0) {
             Column() {
