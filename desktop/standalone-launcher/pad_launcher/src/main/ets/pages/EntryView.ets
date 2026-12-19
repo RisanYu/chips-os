@@ -9804,6 +9804,19 @@ struct EntryView {
         }
       }
       if (result.length > 0) {
+        // an app launched from the drawer but not pinned still needs a dock slot while it runs
+        for (const w of this.smWins) {
+          const runner = this.apps.find((a: DesktopApp) => this.smExtraKind(a) === w.app);
+          if (runner !== undefined && !result.some((r: DesktopApp) => r.key === runner.key)) {
+            result.push(runner);
+          }
+        }
+        if (this.smHostKey.length > 0 && !result.some((r: DesktopApp) => r.key === this.smHostKey)) {
+          const host = this.apps.find((a: DesktopApp) => a.key === this.smHostKey);
+          if (host !== undefined) {
+            result.push(host);
+          }
+        }
         return result;
       }
     }
@@ -15892,7 +15905,7 @@ struct EntryView {
   @Builder
   private smMailPage() {
     Column() {
-      if (this.mailSel < 0) {
+      if (this.mailSel < 0 || this.mailSel >= this.smMails().length) {
         this.smMailList()
       } else {
         this.smMailDetail()
@@ -15965,6 +15978,19 @@ struct EntryView {
             }
             .width('100%')
           }, (mail: SmMail) => `${mail.sender}`)
+          if (this.smMails().length === 0) {
+            Column({ space: this.px(8) }) {
+              Text('暂无邮件')
+                .fontSize(this.px(14))
+                .fontColor(SM_SUB)
+              Text('邮件服务尚未接入，这里不放示例数据。')
+                .fontSize(this.px(11))
+                .fontColor('#8C8C8C')
+            }
+            .width('100%')
+            .padding({ top: this.px(46), bottom: this.px(46) })
+            .alignItems(HorizontalAlign.Center)
+          }
         }
         .width('100%')
         .backgroundColor(SM_CARD)
