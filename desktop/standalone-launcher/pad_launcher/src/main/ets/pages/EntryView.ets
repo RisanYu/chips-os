@@ -46,7 +46,16 @@ import {
   SA_BLUE,
   SA_BLUE_LINK,
   SA_CARD,
+  SA_DIVIDER,
+  SA_FILL,
+  SA_GREEN,
+  SA_INK,
+  SA_INK_HINT,
   SA_INK_SUB,
+  SA_INK_TIP,
+  SA_ORANGE,
+  SA_PAGE,
+  SA_RED,
   SA_RIPPLE,
   SA_R_CARD,
   SA_R_CHIP,
@@ -180,6 +189,20 @@ interface OverviewShot {
   ratio: number;
   pixel?: image.PixelMap;
   closable: boolean;
+}
+
+// One built-in app window. The desktop keeps a stack of these so several apps stay
+// open at once; smApp/smWinX/smWinY/smWinW/smWinH/smMax mirror the *focused* record.
+interface SmWin {
+  id: number;
+  app: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  max: boolean;
+  min: boolean;
+  z: number;
 }
 
 interface QuickNote {
@@ -637,35 +660,32 @@ const PANEL_MUTED = '#2A2D33';
 const PANEL_FAINT = '#4A4E55';
 const PANEL_CHIP = '#0F000000';
 const PANEL_LINE = '#1A000000';
-const PANEL_BLUE = '#3157C8';
-const WIN_SURFACE = '#F4F6FA';
-const WIN_TITLE = '#FAFBFD';
-const WIN_INK = '#171A20';
-const WIN_MUTED = '#5B6470';
-const WIN_FAINT = '#8A929E';
-const WIN_LINE = '#D9DEE7';
-const WIN_ROW_ALT = '#EDF1F6';
-const WIN_ACCENT = '#2F6FE4';
+const WIN_SURFACE = SA_PAGE;
+const WIN_TITLE = SA_CARD;
+const WIN_INK = SA_INK;
+const WIN_MUTED = SA_INK_SUB;
+const WIN_FAINT = SA_INK_TIP;
+const WIN_LINE = SA_DIVIDER;
+const WIN_ACCENT = SA_BLUE;
 // SmartisanOS 6.x light chrome, decoded from R1 V6.0.4 firmware
 // (SettingsSmartisan.apk / ContactsSmartisan.apk / framework-smartisanos-res.apk):
 // window bg win_background.9.png #F5F5F5, list items #FFFFFF, divider #14000000.
-const SM_BG = '#F5F5F5';
-const SM_CARD = '#FFFFFF';
-const SM_INK = '#CC000000';
-const SM_SUB = '#80000000';
-const SM_LINE = '#14000000';
+const SM_BG = SA_PAGE;
+const SM_CARD = SA_CARD;
+const SM_INK = SA_INK;
+const SM_SUB = SA_INK_TIP;
+const SM_LINE = SA_DIVIDER;
 const SM_CHEV = '#B3B3B3';
-const SM_ACCENT = '#5079D9';
-const SM_BLUE = '#6F97EE';
+const SM_ACCENT = SA_BLUE_LINK;
+const SM_BLUE = SA_BLUE;
 const SM_ROW_H = 60;
 const SM_ICON = 26;
-const SM_GREEN = '#00C853';
 // NotesSmartisan.apk: paper texture note_background.png, ink #6E482F, time #B9A691.
 const NOTE_INK = '#6E482F';
 const NOTE_TIME = '#B9A691';
 const NOTE_LINE = '#33B9956B';
-// CalculatorSmartisan.apk: bg #E5E4E3, white keys #F3F2EF, grey keys #707070,
-// memory keys #434341, equals #F77E4D.
+// Calculator: bg #E5E4E3 matches the R1 extraction; the key colours below are
+// not present in the decoded resources (unverified, kept as-is).
 const CALC_BG = '#E5E4E3';
 const CALC_WHITE = '#F3F2EF';
 const CALC_GREY = '#707070';
@@ -768,12 +788,14 @@ const DEFAULT_DOCK_HIDE = [
   'video', 'weather', 'calendar'
 ];
 const DEFAULT_DOCK_HIDE_BUNDLES = [
-  'com.ohos.settings', 'com.ohos.smartperf', 'com.revolution.recorder',
+  'com.ohos.settings', 'com.revolution.recorder',
   'com.ohos.filepicker', 'com.ohos.UserFile.ExternalFileManager',
   'com.revolution.filemanager'
 ];
 const TNT_DOCK_W = 60;
 const TNT_DOCK_CELL_H = 64;
+// temporary: on-screen build+geometry readout so real-hardware layout bugs can be diagnosed from a photo
+const R3_BUILD = '20261219-A';
 const TNT_FONT_FAMILY = 'SmartisanSans';
 const NOTE_STATE_FILE = 'duo_flash_capsules.json';
 const CONTROL_STATE_FILE = 'duo_control_state.json';
@@ -980,6 +1002,11 @@ struct EntryView {
   @State smMax: boolean = false;
   @State smWinW: number = 0;
   @State smWinH: number = 0;
+  // Multiple built-in app windows live here at once; smApp and the smWin* fields mirror
+  // whichever record is focused (see onSmAppChanged / syncFocusedWin).
+  @State smWins: SmWin[] = [];
+  @State smFocusId: number = 0;
+  private smWinSeq: number = 0;
   @State fmEntries: DesktopFileEntry[] = [];
   @State fmSelected: string = 'root';
   @State fmLoaded: boolean = false;
@@ -1015,6 +1042,10 @@ struct EntryView {
   @State clkAlarms: SmAlarm[] = [];
   @State swRunning: boolean = false;
   @State swSec: number = 0;
+  // chronograph controls: the hand is a continuous spring-driven angle, and swPush marks
+  // which crown/pusher is currently depressed so it can sink into the case
+  @State swAngleCont: number = 0;
+  @State swPush: string = '';
   @State swLaps: number[] = [];
   @State tmRunning: boolean = false;
   @State tmRemain: number = 300;
@@ -1091,6 +1122,13 @@ struct EntryView {
   @State batteryCharging: boolean = false;
   @State clock: string = '';
   @State date: string = '';
+  // Analog hands are driven by continuous angles (never wrapping 354°→0°, which would
+  // spin the hand backwards) and animated with an underdamped spring so each tick
+  // overshoots and settles like a quartz movement instead of sliding like a tween.
+  @State clkSec: number = -1;
+  @State clkMin: number = -1;
+  @State secAngleCont: number = 0;
+  @State minAngleCont: number = 0;
   @State loadError: string = '';
   @State toast: string = '';
   private padGestureStartX: number = 0;
@@ -1176,6 +1214,140 @@ struct EntryView {
     return this.px(790);
   }
 
+  private winByApp(app: string): SmWin | undefined {
+    return this.smWins.find((w: SmWin) => w.app === app);
+  }
+
+  private winById(id: number): SmWin | undefined {
+    return this.smWins.find((w: SmWin) => w.id === id);
+  }
+
+  private topZ(): number {
+    let m = 0;
+    for (const w of this.smWins) {
+      if (w.z > m) {
+        m = w.z;
+      }
+    }
+    return m;
+  }
+
+  // bottom-most first, so a Stack paints them in z order
+  private visibleWins(): SmWin[] {
+    const list = this.smWins.filter((w: SmWin) => !w.min);
+    return list.sort((a: SmWin, b: SmWin) => a.z - b.z);
+  }
+
+  private baseWidthFor(app: string): number {
+    if (app === 'files' && !this.compact()) {
+      return this.px(900);
+    }
+    return this.px(432);
+  }
+
+  private baseHeightFor(app: string): number {
+    return this.px(790);
+  }
+
+  private winWidth(w: SmWin): number {
+    const maxW = Math.max(this.px(240), this.screenWidth - this.px(20));
+    let base = w.w > 0 ? w.w : this.baseWidthFor(w.app);
+    if (w.w <= 0 && this.compact()) {
+      base = this.screenWidth * 0.92;
+    }
+    return Math.round(Math.max(this.px(240), Math.min(base, maxW)));
+  }
+
+  private winHeight(w: SmWin): number {
+    const maxH = Math.max(this.px(280), this.screenHeight - this.dockReserve() - this.px(20));
+    let base = w.h > 0 ? w.h : this.baseHeightFor(w.app);
+    if (w.h <= 0 && this.compact()) {
+      base = this.screenHeight * 0.88;
+    }
+    return Math.round(Math.max(this.px(280), Math.min(base, maxH)));
+  }
+
+  // write the live focused geometry back into its record so each window keeps its own place
+  private syncFocusedWin(): void {
+    const w = this.winById(this.smFocusId);
+    if (w === undefined) {
+      return;
+    }
+    w.x = this.smWinX;
+    w.y = this.smWinY;
+    w.w = this.smWinW;
+    w.h = this.smWinH;
+    w.max = this.smMax;
+    this.smWins = this.smWins.slice();
+  }
+
+  private raiseWin(app: string): void {
+    const w = this.winByApp(app);
+    if (w === undefined) {
+      return;
+    }
+    w.min = false;
+    w.z = this.topZ() + 1;
+    this.smWins = this.smWins.slice();
+    if (this.smApp === app) {
+      this.smFocusId = w.id;
+      this.smWinX = w.x;
+      this.smWinY = w.y;
+      this.smWinW = w.w;
+      this.smWinH = w.h;
+      this.smMax = w.max;
+    } else {
+      this.smApp = app;
+    }
+  }
+
+  private smWinLabel(app: string): string {
+    const pairs: string[] = ['settings:设置', 'files:文件管理', 'gallery:图库', 'camera:相机', 'video:视频',
+      'calculator:计算器', 'weather:天气', 'clock:时钟', 'calendar:日历', 'notes:便签', 'music:音乐',
+      'recorder:录音机', 'mail:邮件', 'browser:浏览器', 'mms:信息', 'contacts:联系人', 'store:软件更新',
+      'phone:通话', 'handshaker:HandShaker'];
+    for (const it of pairs) {
+      const i = it.indexOf(':');
+      if (it.substring(0, i) === app) {
+        return it.substring(i + 1);
+      }
+    }
+    return app;
+  }
+
+  private closeWinApp(app: string): void {
+    if (app === this.smApp) {
+      this.closeSmartisan();
+      return;
+    }
+    this.smWins = this.smWins.filter((w: SmWin) => w.app !== app);
+    hilog.info(0x0000, 'R3ONE', 'closeWinApp app=' + app + ' open=' + this.smWins.length);
+  }
+
+  private minimizeWin(app: string): void {
+    const w = this.winByApp(app);
+    if (w === undefined) {
+      return;
+    }
+    this.syncFocusedWin();
+    w.min = true;
+    this.smWins = this.smWins.slice();
+    const rest = this.smWins.filter((it: SmWin) => !it.min);
+    let next: SmWin | undefined = undefined;
+    for (const it of rest) {
+      if (next === undefined || it.z > next.z) {
+        next = it;
+      }
+    }
+    if (next !== undefined) {
+      this.smApp = next.app;
+      this.raiseWin(next.app);
+    } else {
+      this.smApp = 'none';
+      this.smFocusId = 0;
+    }
+  }
+
   private smWidth(): number {
     const maxW = Math.max(this.px(240), this.screenWidth - this.px(20));
     let base = this.smWinW > 0 ? this.smWinW : this.smBaseWidth();
@@ -1249,10 +1421,11 @@ struct EntryView {
   }
 
   aiPanelWidth(): number {
+    // never approach half the screen, even when the panel reports a small width
     if (this.compact()) {
-      return this.screenWidth - 18;
+      return Math.max(240, Math.min(320, Math.round(this.screenWidth * 0.62)));
     }
-    return 380;
+    return Math.max(300, Math.min(380, Math.round(this.screenWidth * 0.26)));
   }
 
   recentEntries(): DesktopRecent[] {
@@ -1453,6 +1626,37 @@ struct EntryView {
     }
     const now = new Date();
     this.clock = `${this.pad(now.getHours())}:${this.pad(now.getMinutes())}`;
+    const sec = now.getSeconds();
+    const min = now.getMinutes();
+    if (this.clkSec < 0 || this.clkMin < 0) {
+      this.clkSec = sec;
+      this.clkMin = min;
+      this.secAngleCont = sec * 6;
+      this.minAngleCont = min * 6;
+    } else {
+      let dSec = sec - this.clkSec;
+      if (dSec <= 0) {
+        dSec += 60;
+      }
+      let dMin = min - this.clkMin;
+      if (dMin <= 0) {
+        dMin += 60;
+      }
+      this.clkSec = sec;
+      this.clkMin = min;
+      if (this.smApp === 'clock') {
+        // snap + recoil; the minute hand steps once a minute with a slower settle
+        animateTo({ duration: 170, curve: curves.springMotion(0.30, 0.52) }, () => {
+          this.secAngleCont += dSec * 6;
+        });
+        animateTo({ duration: 320, curve: curves.springMotion(0.40, 0.62) }, () => {
+          this.minAngleCont += dMin * 6;
+        });
+      } else {
+        this.secAngleCont += dSec * 6;
+        this.minAngleCont += dMin * 6;
+      }
+    }
     const week = ['日', '一', '二', '三', '四', '五', '六'][now.getDay()];
     this.date = `${now.getMonth() + 1}月${now.getDate()}日 · 星期${week}`;
     this.batteryTick = (this.batteryTick + 1) % 15;
@@ -1462,6 +1666,13 @@ struct EntryView {
     this.tickDynamicWallpaper();
     if (this.swRunning) {
       this.swSec += 1;
+      if (this.clkTab === 'stopwatch') {
+        animateTo({ duration: 150, curve: curves.springMotion(0.28, 0.50) }, () => {
+          this.swAngleCont += 6;
+        });
+      } else {
+        this.swAngleCont += 6;
+      }
     }
     if (this.tmRunning && this.tmRemain > 0) {
       this.tmRemain -= 1;
@@ -1753,7 +1964,7 @@ struct EntryView {
         this.remapDockKeys(remap);
       }
       this.ensureDefaultApps(merged);
-      this.apps = merged;
+      this.apps = merged.filter((a: DesktopApp) => a.bundleName !== 'com.ohos.smartperf');
       this.pruneDockDefaults();
       hilog.info(0x0000, 'DuoDesktop', 'EntryView apps=%{public}d width=%{public}d height=%{public}d cols=%{public}s',
         this.apps.length, this.screenWidth, this.screenHeight, this.appColumnsTemplate());
@@ -2113,9 +2324,6 @@ struct EntryView {
     if (kind === 'mms') {
       this.mmsThread = -1;
       this.mmsDraft = '';
-      if (this.mmsThreads.length === 0) {
-        this.mmsThreads = this.seedMms();
-      }
     } else if (kind === 'contacts') {
       this.ctQuery = '';
       this.ctSel = '';
@@ -2260,6 +2468,17 @@ struct EntryView {
       });
     }
     this.mmsThreads = next;
+    this.mmsDraft = '';
+  }
+
+  private composeMms(): void {
+    const id = this.mmsThreads.length + 1;
+    const fresh: SmMmsThread = {
+      id: id, name: '新信息', snippet: '', time: this.clock,
+      unread: 0, tint: '#8FA1B3', msgs: []
+    };
+    this.mmsThreads = this.mmsThreads.concat([fresh]);
+    this.mmsThread = this.mmsThreads.length - 1;
     this.mmsDraft = '';
   }
 
@@ -3074,16 +3293,32 @@ struct EntryView {
   }
 
   private closeSmartisan(): void {
-    hilog.info(0x0000, 'R3ONE', 'closeSmartisan app=' + this.smApp + ' tab=' + this.tab);
-    this.smApp = 'none';
+    const gone = this.smApp;
+    hilog.info(0x0000, 'R3ONE', 'closeSmartisan app=' + gone + ' tab=' + this.tab +
+      ' open=' + this.smWins.length);
+    this.syncFocusedWin();
+    this.smWins = this.smWins.filter((w: SmWin) => w.app !== gone);
     this.smHostKey = '';
     this.smPage = 'root';
     this.fmSelected = 'root';
-    this.smMax = false;
-    this.smWinW = 0;
-    this.smWinH = 0;
-    this.smWinX = 0;
-    this.smWinY = 0;
+    let next: SmWin | undefined = undefined;
+    for (const w of this.smWins) {
+      if (!w.min && (next === undefined || w.z > next.z)) {
+        next = w;
+      }
+    }
+    if (next === undefined) {
+      this.smApp = 'none';
+      this.smMax = false;
+      this.smWinW = 0;
+      this.smWinH = 0;
+      this.smWinX = 0;
+      this.smWinY = 0;
+    } else {
+      // re-point at the window underneath; the watcher restores its own geometry
+      this.smApp = 'none';
+      this.smApp = next.app;
+    }
     this.scheduleRunningRefresh(80);
   }
 
@@ -4460,6 +4695,7 @@ struct EntryView {
         this.smWinX = this.smClampX(this.smTouchWinX0 + (w - this.smTouchW0) / 2);
         this.smWinY = this.smClampY(this.smTouchWinY0 + (h - this.smTouchH0) / 2);
       }
+      this.syncFocusedWin();
       return;
     }
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
@@ -4468,6 +4704,7 @@ struct EntryView {
       } else {
         this.snapZone = 0;
       }
+      this.syncFocusedWin();
       this.smTouchMode = 0;
       this.smDragging = false;
       this.smResizing = false;
@@ -4478,6 +4715,7 @@ struct EntryView {
     this.smMax = !this.smMax;
     this.smWinX = 0;
     this.smWinY = this.smMax ? this.smMaxOffsetY() : 0;
+    this.syncFocusedWin();
   }
 
   private async createFloatWindow(mode: string): Promise<window.Window | undefined> {
@@ -6413,17 +6651,52 @@ struct EntryView {
   onSmAppChanged(): void {
     AppStorage.setOrCreate<string>('ov_desktop_app', this.smApp);
     this.scheduleRunningRefresh(80);
-    if (this.smApp !== this.lastSmApp) {
-      this.lastSmApp = this.smApp;
-      this.smWinW = 0;
-      this.smWinH = 0;
-      this.smMax = false;
-      this.smResizing = false;
+    const prev = this.lastSmApp;
+    if (prev !== this.smApp && prev !== 'none') {
+      const pw = this.winByApp(prev);
+      if (pw !== undefined) {
+        pw.x = this.smWinX;
+        pw.y = this.smWinY;
+        pw.w = this.smWinW;
+        pw.h = this.smWinH;
+        pw.max = this.smMax;
+      }
     }
+    this.smResizing = false;
     if (this.smApp !== 'none') {
+      let w = this.winByApp(this.smApp);
+      if (w === undefined) {
+        this.smWinSeq += 1;
+        // cascade so a second window is visibly a separate window, not a swap
+        const step = this.smWins.length % 5;
+        const nw: SmWin = { id: this.smWinSeq, app: this.smApp,
+          x: this.smClampX(this.px(step * 30) - this.px(60)),
+          y: this.smClampY(this.px(step * 24) - this.px(48)), w: 0, h: 0,
+          max: false, min: false, z: this.topZ() + 1 };
+        this.smWins = this.smWins.concat([nw]);
+        w = nw;
+        this.smWinW = 0;
+        this.smWinH = 0;
+        this.smMax = false;
+        this.smWinX = 0;
+        this.smWinY = 0;
+      } else {
+        w.min = false;
+        w.z = this.topZ() + 1;
+        this.smWins = this.smWins.slice();
+        this.smWinX = w.x;
+        this.smWinY = w.y;
+        this.smWinW = w.w;
+        this.smWinH = w.h;
+        this.smMax = w.max;
+      }
+      this.smFocusId = w.id;
       this.smWinX = this.smClampX(this.smWinX);
       this.smWinY = this.smClampY(this.smWinY);
+    } else {
+      this.smFocusId = 0;
     }
+    this.lastSmApp = this.smApp;
     const scene = this.sceneForDesktopApp(this.smApp);
     AppStorage.setOrCreate<string>('ov_desktop_scene', scene);
     AppStorage.setOrCreate<string>('ov_desktop_scene_hint', scene.length > 0
@@ -7895,10 +8168,18 @@ struct EntryView {
     if (this.runningKeys.indexOf(item.key) >= 0) {
       return true;
     }
+    // a built-in app is "running" while its window record exists (even when minimised)
+    const kind = this.smExtraKind(item);
+    if (kind.length > 0 && this.smWins.some((w: SmWin) => w.app === kind)) {
+      return true;
+    }
     if (this.smApp === 'none') {
       return false;
     }
-    return this.smPanelMatchesItem(item);
+    // only a real window record counts as running; the old name-matching heuristic
+    // lit the dot up for apps that were never opened
+    return this.smWins.some((w: SmWin) => w.app === this.smApp) &&
+      this.smPanelMatchesItem(item);
   }
 
   private smPanelMatchesItem(item: DesktopApp): boolean {
@@ -8291,9 +8572,9 @@ struct EntryView {
   private recentsPanel() {
     Column() {
       Row() {
-        Text('最近应用').fontSize(15).fontColor('#182431').fontWeight(500)
+        Text('最近应用').fontSize(15).fontColor(SA_INK).fontWeight(500)
         Blank()
-        Text('更多').fontSize(11).fontColor('#007DFF')
+        Text('更多').fontSize(11).fontColor(SA_BLUE_LINK)
           .onClick(() => { this.recentsOpen = false; this.openOverview(); })
       }
       .width('100%')
@@ -8302,7 +8583,7 @@ struct EntryView {
       ForEach(this.recentEntries(), (entry: DesktopRecent) => {
         Row({ space: 8 }) {
           this.appIcon(entry.app, this.px(28))
-          Text(entry.app.name).fontSize(12).fontColor('#182431')
+          Text(entry.app.name).fontSize(12).fontColor(SA_INK)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }
         .width('100%')
@@ -8314,9 +8595,9 @@ struct EntryView {
       Divider().margin({ left: 12, right: 12, top: 6, bottom: 6 })
 
       Row() {
-        Text('最近文件').fontSize(15).fontColor('#182431').fontWeight(500)
+        Text('最近文件').fontSize(15).fontColor(SA_INK).fontWeight(500)
         Blank()
-        Text('更多').fontSize(11).fontColor('#007DFF')
+        Text('更多').fontSize(11).fontColor(SA_BLUE_LINK)
           .onClick(() => { this.recentsOpen = false; this.openDockFiles(); })
       }
       .width('100%')
@@ -8326,9 +8607,9 @@ struct EntryView {
         Row({ space: 8 }) {
           Text(entry.name.charAt(0).toUpperCase()).fontSize(10).fontColor('#FFFFFF')
             .width(this.px(28)).height(this.px(28)).textAlign(TextAlign.Center)
-            .borderRadius(this.px(6)).backgroundColor('#3D7BF7')
+            .borderRadius(this.px(6)).backgroundColor(SA_BLUE)
           Column() {
-            Text(entry.name).fontSize(12).fontColor('#182431')
+            Text(entry.name).fontSize(12).fontColor(SA_INK)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             Text(this.fmSize(entry.size)).fontSize(9).fontColor('#99000000')
           }
@@ -8343,17 +8624,17 @@ struct EntryView {
 
       Row({ space: 8 }) {
         Blank()
-        Text('控制中心').fontSize(11).fontColor('#182431')
+        Text('控制中心').fontSize(11).fontColor(SA_INK)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           .backgroundColor('#FFFFFF')
           .borderRadius(this.px(7))
           .onClick(() => { this.recentsOpen = false; this.toggleControlPanel(); })
-        Text('设置').fontSize(11).fontColor('#182431')
+        Text('设置').fontSize(11).fontColor(SA_INK)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           .backgroundColor('#FFFFFF')
           .borderRadius(this.px(7))
           .onClick(() => { this.recentsOpen = false; this.launchByName('设置'); })
-        Text('电源').fontSize(11).fontColor('#182431')
+        Text('电源').fontSize(11).fontColor(SA_INK)
           .padding({ left: 12, right: 12, top: 6, bottom: 6 })
           .backgroundColor('#FFFFFF')
           .borderRadius(this.px(7))
@@ -8417,10 +8698,10 @@ struct EntryView {
   private trashPanel() {
     Column() {
       Row() {
-        Text('回收站').fontSize(15).fontColor('#182431').fontWeight(500)
+        Text('回收站').fontSize(15).fontColor(SA_INK).fontWeight(500)
         Blank()
         Text('清空').fontSize(11)
-          .fontColor(this.trashEntries().length > 0 ? '#D84A4A' : '#8A939E')
+          .fontColor(this.trashEntries().length > 0 ? SA_RED : SA_INK_TIP)
           .onClick(() => {
             if (this.trashEntries().length > 0) {
               this.clearTrash();
@@ -8434,12 +8715,12 @@ struct EntryView {
         Column({ space: 6 }) {
           Path()
             .commands('M4 7 L20 7 M9 7 L9 4 L15 4 L15 7 M6 7 L7 22 L17 22 L18 7 M10 11 L10 19 M14 11 L14 19')
-            .stroke('#7A838C')
+            .stroke(SA_INK_TIP)
             .strokeWidth(1.5)
             .fill(Color.Transparent)
             .width(this.px(30))
             .height(this.px(30))
-          Text('回收站为空').fontSize(12).fontColor('#5A6470')
+          Text('回收站为空').fontSize(12).fontColor(SA_INK_SUB)
         }
         .width('100%')
         .padding({ top: 26, bottom: 30 })
@@ -8448,11 +8729,11 @@ struct EntryView {
           Row({ space: 8 }) {
             Text('文').fontSize(10).fontColor('#FFFFFF')
               .width(this.px(28)).height(this.px(28)).textAlign(TextAlign.Center)
-              .borderRadius(this.px(6)).backgroundColor('#8A939E')
-            Text(name).fontSize(12).fontColor('#182431')
+              .borderRadius(this.px(6)).backgroundColor(SA_INK_TIP)
+            Text(name).fontSize(12).fontColor(SA_INK)
               .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
               .layoutWeight(1)
-            Text('恢复').fontSize(11).fontColor('#007DFF')
+            Text('恢复').fontSize(11).fontColor(SA_BLUE_LINK)
               .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .onClick(() => this.restoreTrash(name))
           }
@@ -8466,7 +8747,7 @@ struct EntryView {
         Blank()
         Text('删除的文件会移入这里，恢复后回到文件目录')
           .fontSize(9.5)
-          .fontColor('#6B7480')
+          .fontColor(SA_INK_SUB)
       }
       .width('100%')
       .padding({ left: 12, right: 12, top: 4, bottom: 2 })
@@ -8566,19 +8847,19 @@ struct EntryView {
           .width(`${Math.max(8, Math.min(100, level))}%`)
           .height('100%')
           .borderRadius(this.px(2))
-          .backgroundColor(light ? '#3A3F45' : '#EAF2FF')
+          .backgroundColor(light ? SA_INK : '#EAF2FF')
       }
       .width(this.px(19))
       .height(this.px(10))
       .padding(this.px(1.4))
       .borderRadius(this.px(3))
-      .border({ width: this.px(1), color: light ? '#5A6068' : '#D7E4F7' })
+      .border({ width: this.px(1), color: light ? SA_INK_SUB : '#D7E4F7' })
 
       Column()
         .width(this.px(2))
         .height(this.px(4))
         .borderRadius(this.px(1))
-        .backgroundColor(light ? '#5A6068' : '#D7E4F7')
+        .backgroundColor(light ? SA_INK_SUB : '#D7E4F7')
         .margin({ left: this.px(1) })
     }
     .alignItems(VerticalAlign.Center)
@@ -9765,6 +10046,7 @@ struct EntryView {
       .width(this.px(512))
     }
     .width(this.px(560))
+    .height(this.px(758))
     .borderRadius(this.px(SA_R_ROW))
     .backgroundColor('#12FFFFFF')
     .backdropBlur(16)
@@ -10050,6 +10332,44 @@ struct EntryView {
       .width('100%')
       .padding({ left: this.px(4), right: this.px(2), bottom: this.px(7) })
       .alignItems(VerticalAlign.Center)
+
+      if (this.smWins.length > 0) {
+        Scroll() {
+          Column({ space: this.px(4) }) {
+            ForEach(this.smWins.slice().sort((a: SmWin, b: SmWin) => b.z - a.z), (w: SmWin) => {
+              Row({ space: this.px(8) }) {
+                Text(this.smWinLabel(w.app))
+                  .fontSize(this.px(12))
+                  .fontColor(PANEL_INK)
+                  .fontFamily(TNT_FONT_FAMILY)
+                  .layoutWeight(1)
+                if (w.min) {
+                  Text('已最小化')
+                    .fontSize(this.px(9))
+                    .fontColor(PANEL_MUTED)
+                }
+                Text('›')
+                  .fontSize(this.px(14))
+                  .fontColor(PANEL_MUTED)
+              }
+              .width('100%')
+              .height(this.px(40))
+              .padding({ left: this.px(8), right: this.px(8) })
+              .borderRadius(this.px(SA_R_ROW))
+              .backgroundColor(w.app === this.smApp ? '#FFFFFF' : '#0D000000')
+              .border({ width: 1, color: PANEL_LINE })
+              .onClick(() => {
+                this.raiseWin(w.app);
+                this.closeStageRail();
+              })
+            }, (w: SmWin) => `rail-${w.id}`)
+          }
+          .width('100%')
+        }
+        .scrollBar(BarState.Off)
+        .constraintSize({ maxHeight: this.px(196) })
+        .margin({ bottom: this.px(6) })
+      }
 
       if (this.stageShots.length === 0) {
         Row({ space: this.px(8) }) {
@@ -10508,7 +10828,7 @@ struct EntryView {
     Row() {
       Text(label)
         .fontSize(this.px(12.5))
-        .fontColor(danger ? '#B3261E' : WIN_INK)
+        .fontColor(danger ? SA_RED : WIN_INK)
         .fontFamily(TNT_FONT_FAMILY)
       Blank()
       if (action === 'pin' && this.appMenuPinned()) {
@@ -10657,7 +10977,7 @@ struct EntryView {
   }
 
   @Builder
-  private smTopBar() {
+  private smTopBar(app: string) {
     Stack({ alignContent: Alignment.Center }) {
       Text(this.smHeaderTitle())
         .fontSize(this.px(17))
@@ -10684,17 +11004,17 @@ struct EntryView {
         .padding({ left: this.px(10), right: this.px(10) })
         .onClick(() => {
           if (this.smHeaderBack() !== '') {
-            if (this.smApp === 'files') {
+            if (app === 'files') {
               this.fmSelected = 'root';
-            } else if (this.smApp === 'mms') {
+            } else if (app === 'mms') {
               this.mmsThread = -1;
-            } else if (this.smApp === 'contacts') {
+            } else if (app === 'contacts') {
               this.ctSel = '';
-            } else if (this.smApp === 'notes') {
+            } else if (app === 'notes') {
               this.closeNoteEditor();
-            } else if (this.smApp === 'mail') {
+            } else if (app === 'mail') {
               this.mailSel = -1;
-            } else if (this.smApp === 'music') {
+            } else if (app === 'music') {
               this.muScreen = false;
             } else {
               this.smPage = 'root';
@@ -10704,7 +11024,7 @@ struct EntryView {
 
         Blank()
 
-        if (this.smApp === 'settings' && this.smPage === 'root') {
+        if (app === 'settings' && this.smPage === 'root') {
           Image($rawfile('sm-gi-search.png'))
             .width(this.px(18))
             .height(this.px(18))
@@ -10712,7 +11032,7 @@ struct EntryView {
             .margin({ right: this.px(8) })
             .onClick(() => this.notify('设置搜索尚未接入'))
         }
-        if (this.smApp === 'notes' && this.ntSel < 0) {
+        if (app === 'notes' && this.ntSel < 0) {
           Image($rawfile('ic_shortcut_create_note.png'))
             .width(this.px(20))
             .height(this.px(20))
@@ -10736,18 +11056,33 @@ struct EntryView {
               .offset({ x: this.px(4), y: this.px(4) })
           }
         }
-        .width(this.px(48))
+        .width(this.px(44))
         .height(this.px(48))
-        .onClick(() => this.toggleSmMax())
+        .onClick(() => {
+          if (app === this.smApp) {
+            this.toggleSmMax();
+          } else {
+            this.raiseWin(app);
+          }
+        })
+
+        Text('–')
+          .fontSize(this.px(22))
+          .fontColor(SM_SUB)
+          .fontFamily(TNT_FONT_FAMILY)
+          .width(this.px(44))
+          .height(this.px(48))
+          .textAlign(TextAlign.Center)
+          .onClick(() => this.minimizeWin(app))
 
         Text('×')
           .fontSize(this.px(24))
           .fontColor(SM_SUB)
           .fontFamily(TNT_FONT_FAMILY)
-          .width(this.px(48))
+          .width(this.px(44))
           .height(this.px(48))
           .textAlign(TextAlign.Center)
-          .onClick(() => this.closeSmartisan())
+          .onClick(() => this.closeWinApp(app))
       }
       .width('100%')
       .height(this.px(48))
@@ -10876,7 +11211,7 @@ struct EntryView {
             .width(this.px(20))
             .height(this.px(20))
             .borderRadius(this.px(10))
-            .backgroundColor(this.secondToggleValue(key) ? SM_BLUE : '#E8E8E9')
+            .backgroundColor(this.secondToggleValue(key) ? SM_BLUE : SA_FILL)
             .margin(this.px(2))
             .shadow({ radius: 2, color: '#33000000', offsetX: 0, offsetY: 1 })
         }
@@ -10984,7 +11319,7 @@ struct EntryView {
       case 'storage': return '存储';
       case 'battery': return '电池';
       case 'apps': return '应用管理';
-      case 'about': return '关于手机';
+      case 'about': return '关于本机';
       case 'language': return '语言与输入法';
       case 'datetime': return '日期与时间';
       case 'security': return '安全与隐私';
@@ -11071,7 +11406,7 @@ struct EntryView {
             this.smNavRow('', '日期与时间', 'datetime', false)
             this.smNavRow('sm-gi-safe.png', '安全与隐私', 'security', false)
             this.smNavRow('sm-gi-update.png', '系统更新', 'update', false)
-            this.smNavRow('sm-gi-about.png', '关于手机', 'about', true)
+            this.smNavRow('sm-gi-about.png', '关于本机', 'about', true)
           }
           .width('100%')
           .backgroundColor(SM_CARD)
@@ -11480,7 +11815,7 @@ struct EntryView {
     }
     .width('100%')
     .height(this.px(56))
-    .backgroundColor('#D03A34')
+    .backgroundColor(SA_RED)
   }
 
   private storeAppList(): DesktopApp[] {
@@ -11515,7 +11850,7 @@ struct EntryView {
             .maxLines(1)
           Text(item.system ? '系统应用 · 已安装' : '已安装')
             .fontSize(this.px(10))
-            .fontColor('#4D515151')
+            .fontColor(SA_INK_HINT)
             .fontFamily(TNT_FONT_FAMILY)
         }
         .layoutWeight(1)
@@ -11583,7 +11918,7 @@ struct EntryView {
         if (rank > 0) {
           Text(`${rank}`)
             .fontSize(this.px(12))
-            .fontColor(rank <= 3 ? '#DE393C' : '#8A8D93')
+            .fontColor(rank <= 3 ? '#DE393C' : SA_INK_SUB)
             .fontWeight(rank <= 3 ? FontWeight.Medium : FontWeight.Normal)
             .width(this.px(18))
             .textAlign(TextAlign.Center)
@@ -11601,16 +11936,16 @@ struct EntryView {
               .flexShrink(1)
             Text(entry.state)
               .fontSize(this.px(8.5))
-              .fontColor(entry.state === '内置' ? '#277A4B' : '#8A8D93')
+              .fontColor(entry.state === '内置' ? SA_GREEN : SA_INK_SUB)
               .fontFamily(TNT_FONT_FAMILY)
               .padding({ left: this.px(4), right: this.px(4), top: this.px(1), bottom: this.px(1) })
               .borderRadius(this.px(3))
-              .backgroundColor(entry.state === '内置' ? '#14277A4B' : '#0D000000')
+              .backgroundColor(entry.state === '内置' ? '#1479AD31' : '#0D000000')
           }
           .width('100%')
           Text(entry.summary)
             .fontSize(this.px(9.5))
-            .fontColor('#4D515151')
+            .fontColor(SA_INK_HINT)
             .fontFamily(TNT_FONT_FAMILY)
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -11663,7 +11998,7 @@ struct EntryView {
         .textOverflow({ overflow: TextOverflow.Ellipsis })
       Text(entry.category)
         .fontSize(this.px(8.5))
-        .fontColor('#8A8D93')
+        .fontColor(SA_INK_SUB)
         .fontFamily(TNT_FONT_FAMILY)
     }
     .width(this.px(88))
@@ -11759,7 +12094,7 @@ struct EntryView {
 
       Text(`内置可打开 ${this.storeIndex.filter((entry: StoreIndexEntry) => entry.state === '内置').length} 款 · 已收录待接入 ${this.storeIndex.filter((entry: StoreIndexEntry) => entry.state !== '内置').length} 款`)
         .fontSize(this.px(9.5))
-        .fontColor('#8A8D93')
+        .fontColor(SA_INK_SUB)
         .fontFamily(TNT_FONT_FAMILY)
         .width('100%')
     }
@@ -11869,7 +12204,7 @@ struct EntryView {
                 ForEach(this.storeCategories(), (category: string) => {
                   Text(category)
                     .fontSize(this.px(10.5))
-                    .fontColor(this.storeCategory === category ? '#FFFFFF' : '#5C5F66')
+                    .fontColor(this.storeCategory === category ? '#FFFFFF' : SA_INK_SUB)
                     .fontFamily(TNT_FONT_FAMILY)
                     .padding({ left: this.px(10), right: this.px(10), top: this.px(4), bottom: this.px(4) })
                     .borderRadius(this.px(11))
@@ -11913,25 +12248,25 @@ struct EntryView {
   }
 
   @Builder
-  private smWindow() {
+  private smWindowContent(app: string, winW: number, winH: number, winMax: boolean) {
     Column() {
-      if (this.smApp === 'store') {
+      if (app === 'store') {
         this.smStoreHeader()
         this.smStore()
-      } else if (this.smApp === 'files') {
+      } else if (app === 'files') {
         this.smFilesPage()
-      } else if (this.smApp === 'camera') {
+      } else if (app === 'camera') {
         this.smCameraPage()
-      } else if (this.smApp === 'video') {
+      } else if (app === 'video') {
         this.smVideoPage()
-      } else if (this.smApp === 'calculator') {
+      } else if (app === 'calculator') {
         this.smCalcPage()
-      } else if (this.smApp === 'weather') {
+      } else if (app === 'weather') {
         this.smWeatherPage()
       } else {
-        this.smTopBar()
+        this.smTopBar(app)
 
-        if (this.smApp === 'settings') {
+        if (app === 'settings') {
           if (this.smPage === 'root') {
             Column() {
               this.smSettingsRoot()
@@ -11947,33 +12282,33 @@ struct EntryView {
             .layoutWeight(1)
             .transition(r3SlideX(-16))
           }
-        } else if (this.smApp === 'gallery') {
+        } else if (app === 'gallery') {
           this.smGalleryPage()
-        } else if (this.smApp === 'handshaker') {
+        } else if (app === 'handshaker') {
           this.smHandShakerPage()
-        } else if (this.smApp === 'mms') {
+        } else if (app === 'mms') {
           this.smMmsPage()
-        } else if (this.smApp === 'contacts') {
+        } else if (app === 'contacts') {
           this.smContactsPage()
-        } else if (this.smApp === 'notes') {
+        } else if (app === 'notes') {
           this.smNotesPage()
-        } else if (this.smApp === 'music') {
+        } else if (app === 'music') {
           this.smMusicPage()
-        } else if (this.smApp === 'clock') {
+        } else if (app === 'clock') {
           this.smClockPage()
-        } else if (this.smApp === 'calendar') {
+        } else if (app === 'calendar') {
           this.smCalendarPage()
-        } else if (this.smApp === 'recorder') {
+        } else if (app === 'recorder') {
           this.smRecorderPage()
-        } else if (this.smApp === 'mail') {
+        } else if (app === 'mail') {
           this.smMailPage()
-        } else if (this.smApp === 'browser') {
+        } else if (app === 'browser') {
           this.smBrowserPage()
         } else {
           this.smPhone()
         }
       }
-      if (!this.smMax) {
+      if (!winMax) {
         Column()
           .width(this.px(10))
           .height(this.px(10))
@@ -11981,15 +12316,15 @@ struct EntryView {
             width: { right: 1.2, bottom: 1.2 },
             color: '#55000000'
           })
-          .position({ x: this.smWidth() - this.px(20), y: this.smHeight() - this.px(20) })
+          .position({ x: winW - this.px(20), y: winH - this.px(20) })
           .hitTestBehavior(HitTestMode.None)
       }
     }
-    .width(this.smWindowWidth())
-    .height(this.smWindowHeight())
-    .backgroundColor(this.smApp === 'store' ? '#FAFAFA'
-      : ((this.smApp === 'camera' || this.smApp === 'video') ? '#0D0D0D'
-        : (this.smApp === 'files' ? '#F4F4F4' : SM_BG)))
+    .width((winMax ? '96%' : `${winW}`))
+    .height((winMax ? `${this.smMaxHeight()}` : `${winH}`))
+    .backgroundColor(app === 'store' ? '#FAFAFA'
+      : ((app === 'camera' || app === 'video') ? '#0D0D0D'
+        : (app === 'files' ? SA_PAGE : SM_BG)))
     .borderRadius(this.px(SA_R_ROW))
     .border({ width: 1, color: '#33000000' })
     .shadow({
@@ -12025,7 +12360,7 @@ struct EntryView {
       }
       .width('100%')
       .height('100%')
-      .backgroundColor('#F4F4F4')
+      .backgroundColor(SA_PAGE)
 
       if (this.fmAiOpen) {
         Column() {
@@ -12045,11 +12380,11 @@ struct EntryView {
         Text('文件 AI')
           .fontSize(this.px(12))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#2E2E2E')
+          .fontColor(SA_INK)
         Blank()
         Text('×')
           .fontSize(this.px(15))
-          .fontColor('#9B9B9B')
+          .fontColor(SA_INK_SUB)
           .onClick(() => { this.fmAiOpen = false; })
       }
       .width('100%')
@@ -12064,7 +12399,7 @@ struct EntryView {
         Text(this.fmAiLog)
           .fontSize(this.px(10))
           .lineHeight(this.px(16))
-          .fontColor('#5C6B8A')
+          .fontColor(SA_INK_SUB)
           .padding({ left: this.px(12), right: this.px(12), top: this.px(6) })
       }
     }
@@ -12080,7 +12415,7 @@ struct EntryView {
   private fmAiAction(label: string, code: string) {
     Text(label)
       .fontSize(this.px(11))
-      .fontColor('#3A3A3A')
+      .fontColor(SA_INK)
       .width('100%')
       .height(this.px(32))
       .padding({ left: this.px(12), right: this.px(12) })
@@ -12353,7 +12688,7 @@ struct EntryView {
       .padding({ left: this.px(12), right: this.px(6) })
       .borderRadius(this.px(17))
       .backgroundColor('#FFFFFF')
-      .border({ width: 1, color: '#E4E4E4' })
+      .border({ width: 1, color: SA_DIVIDER })
 
       Text('‹')
         .fontSize(this.px(22))
@@ -12378,23 +12713,23 @@ struct EntryView {
       Text('AI')
         .fontSize(this.px(11))
         .fontWeight(FontWeight.Medium)
-        .fontColor(this.fmAiOpen ? '#2F6FD0' : '#5C5C5C')
+        .fontColor(this.fmAiOpen ? SA_BLUE_LINK : '#5C5C5C')
         .width(this.px(34))
         .height(this.px(26))
         .borderRadius(this.px(13))
         .textAlign(TextAlign.Center)
         .backgroundColor(this.fmAiOpen ? '#E4EEFF' : '#FFFFFF')
-        .border({ width: 1, color: this.fmAiOpen ? '#BFD4F5' : '#E4E4E4' })
+        .border({ width: 1, color: this.fmAiOpen ? '#BFD4F5' : SA_DIVIDER })
         .margin({ right: this.px(4) })
         .onClick(() => {
           this.fmAiOpen = !this.fmAiOpen;
           this.fmAiLog = '';
         })
 
-      this.fmGridGlyph(true, true, 8, '#BFBFBF')
+      this.fmGridGlyph(true, true, 8, SA_INK_HINT)
       Text('≡')
         .fontSize(this.px(17))
-        .fontColor(this.fmView === 'list' ? '#3A3A3A' : '#BFBFBF')
+        .fontColor(this.fmView === 'list' ? SA_INK : SA_INK_HINT)
         .width(this.px(30))
         .height(this.px(30))
         .textAlign(TextAlign.Center)
@@ -12403,7 +12738,7 @@ struct EntryView {
         })
       Text('×')
         .fontSize(this.px(22))
-        .fontColor('#9B9B9B')
+        .fontColor(SA_INK_SUB)
         .width(this.px(34))
         .height(this.px(30))
         .textAlign(TextAlign.Center)
@@ -12412,7 +12747,7 @@ struct EntryView {
     .width('100%')
     .height(this.px(56))
     .padding({ left: this.px(16), right: this.px(8) })
-    .backgroundColor('#F4F4F4')
+    .backgroundColor(SA_PAGE)
   }
 
   @Builder
@@ -12423,24 +12758,24 @@ struct EntryView {
           .width(this.px(size))
           .height(this.px(size))
           .borderRadius(this.px(1.5))
-          .backgroundColor(useState && this.fmView === 'grid' ? '#3A3A3A' : idle)
+          .backgroundColor(useState && this.fmView === 'grid' ? SA_INK : idle)
         Column()
           .width(this.px(size))
           .height(this.px(size))
           .borderRadius(this.px(1.5))
-          .backgroundColor(useState && this.fmView === 'grid' ? '#3A3A3A' : idle)
+          .backgroundColor(useState && this.fmView === 'grid' ? SA_INK : idle)
       }
       Row({ space: this.px(3) }) {
         Column()
           .width(this.px(size))
           .height(this.px(size))
           .borderRadius(this.px(1.5))
-          .backgroundColor(useState && this.fmView === 'grid' ? '#3A3A3A' : idle)
+          .backgroundColor(useState && this.fmView === 'grid' ? SA_INK : idle)
         Column()
           .width(this.px(size))
           .height(this.px(size))
           .borderRadius(this.px(1.5))
-          .backgroundColor(useState && this.fmView === 'grid' ? '#3A3A3A' : idle)
+          .backgroundColor(useState && this.fmView === 'grid' ? SA_INK : idle)
       }
     }
     .width(this.px(30))
@@ -12460,7 +12795,7 @@ struct EntryView {
       Column({ space: this.px(2) }) {
         Text('常用')
           .fontSize(this.px(10.5))
-          .fontColor('#A0A0A0')
+          .fontColor(SA_INK_SUB)
           .fontFamily(TNT_FONT_FAMILY)
           .width('100%')
           .padding({ left: this.px(12), top: this.px(4), bottom: this.px(4) })
@@ -12480,7 +12815,7 @@ struct EntryView {
 
         Text('存储')
           .fontSize(this.px(10.5))
-          .fontColor('#A0A0A0')
+          .fontColor(SA_INK_SUB)
           .fontFamily(TNT_FONT_FAMILY)
           .width('100%')
           .padding({ left: this.px(12), top: this.px(14), bottom: this.px(4) })
@@ -12496,7 +12831,7 @@ struct EntryView {
     }
     .width(this.px(this.compact() ? 168 : 198))
     .height('100%')
-    .backgroundColor('#F4F4F4')
+    .backgroundColor(SA_PAGE)
     .border({ width: { right: 1 }, color: '#E9E9E9' })
     .scrollBar(BarState.Off)
     .align(Alignment.TopStart)
@@ -12514,14 +12849,14 @@ struct EntryView {
       }
       Text(label)
         .fontSize(this.px(12.5))
-        .fontColor(this.fmSelected === kind ? '#1D1D1D' : '#555555')
+        .fontColor(this.fmSelected === kind ? SA_INK : '#555555')
         .fontFamily(TNT_FONT_FAMILY)
         .maxLines(1)
       Blank()
       if (count >= 0) {
         Text(`${count}`)
           .fontSize(this.px(10.5))
-          .fontColor('#9C9C9C')
+          .fontColor(SA_INK_SUB)
           .fontFamily(TNT_FONT_FAMILY)
       }
     }
@@ -12529,7 +12864,7 @@ struct EntryView {
     .height(this.px(33))
     .padding({ left: this.px(12), right: this.px(10) })
     .borderRadius(this.px(6))
-    .backgroundColor(this.fmSelected === kind ? '#E9EDF1' : Color.Transparent)
+    .backgroundColor(this.fmSelected === kind ? SA_FILL : Color.Transparent)
     .onClick(() => {
       this.fmSelected = kind;
     })
@@ -12540,7 +12875,7 @@ struct EntryView {
     Column() {
       Text(`${this.fmSelected === 'root' ? '我的文件' : this.fmCategoryLabel(this.fmSelected)} (${this.fmFiltered().length})`)
         .fontSize(this.px(11.5))
-        .fontColor('#8C8C8C')
+        .fontColor(SA_INK_SUB)
         .fontFamily(TNT_FONT_FAMILY)
         .width('100%')
         .padding({ left: this.px(22), top: this.px(12), bottom: this.px(8) })
@@ -12586,7 +12921,7 @@ struct EntryView {
         .objectFit(ImageFit.Contain)
       Text(entry.name)
         .fontSize(this.px(12))
-        .fontColor('#3C3C3C')
+        .fontColor(SA_INK)
         .fontFamily(TNT_FONT_FAMILY)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -12596,7 +12931,7 @@ struct EntryView {
       if (entry.kind !== 'folder') {
         Text(this.fmSize(entry.size))
           .fontSize(this.px(9.5))
-          .fontColor('#ACACAC')
+          .fontColor(SA_INK_HINT)
           .fontFamily(TNT_FONT_FAMILY)
           .maxLines(1)
           .width('100%')
@@ -12631,14 +12966,14 @@ struct EntryView {
                 .objectFit(ImageFit.Contain)
               Text(entry.name)
                 .fontSize(this.px(12.5))
-                .fontColor('#3C3C3C')
+                .fontColor(SA_INK)
                 .fontFamily(TNT_FONT_FAMILY)
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .layoutWeight(1)
               Text(entry.kind === 'folder' ? '文件夹' : this.fmSize(entry.size))
                 .fontSize(this.px(10.5))
-                .fontColor('#A0A0A0')
+                .fontColor(SA_INK_SUB)
                 .fontFamily(TNT_FONT_FAMILY)
             }
             .width('100%')
@@ -12670,7 +13005,7 @@ struct EntryView {
       this.fmGridGlyph(false, false, 6, '#8A8A8A')
       Text(this.fmSelected === 'root' ? '全部文件' : this.fmCategoryLabel(this.fmSelected))
         .fontSize(this.px(11.5))
-        .fontColor('#6B6B6B')
+        .fontColor(SA_INK_SUB)
         .fontFamily(TNT_FONT_FAMILY)
       Blank()
       if (this.fmQuery !== '' || this.fmSelected !== 'root') {
@@ -12685,11 +13020,11 @@ struct EntryView {
       }
       Text('返回')
         .fontSize(this.px(11))
-        .fontColor('#D8563F')
+        .fontColor(SA_RED)
         .fontFamily(TNT_FONT_FAMILY)
         .padding({ left: this.px(12), right: this.px(12), top: this.px(5), bottom: this.px(5) })
         .borderRadius(this.px(11))
-        .backgroundColor('#FCEEEB')
+        .backgroundColor('#14D44D44')
         .onClick(() => this.closeSmartisan())
     }
     .width('100%')
@@ -12739,7 +13074,7 @@ struct EntryView {
       .width('100%')
       .height(this.px(46))
       .justifyContent(FlexAlign.Center)
-      .backgroundColor('#F2F2F3')
+      .backgroundColor(SA_PAGE)
       .border({ width: { top: 1 }, color: SM_LINE })
     }
     .width('100%')
@@ -12926,7 +13261,7 @@ struct EntryView {
           Button(this.hsDiscoveryOn ? '关闭无线发现' : '开启无线发现')
             .fontSize(this.px(11.5))
             .fontColor(SM_INK)
-            .backgroundColor('#EFEFF0')
+            .backgroundColor(SA_FILL)
             .height(this.px(34))
             .borderRadius(this.px(17))
             .onClick(() => {
@@ -13026,8 +13361,24 @@ struct EntryView {
   @Builder
   private smMmsList() {
     Column() {
-      Column() {
-        this.smSearchBar('搜索短信', this.mmsQuery, (value: string) => { this.mmsQuery = value; })
+      Row({ space: this.px(8) }) {
+        Column() {
+          this.smSearchBar('搜索短信', this.mmsQuery, (value: string) => { this.mmsQuery = value; })
+        }
+        .layoutWeight(1)
+
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width(this.px(30))
+            .height(this.px(30))
+            .borderRadius(this.px(15))
+            .backgroundColor(MMS_BLUE)
+          Text('+')
+            .fontSize(this.px(18))
+            .fontColor('#FFFFFF')
+            .fontFamily(TNT_FONT_FAMILY)
+        }
+        .onClick(() => this.composeMms())
       }
       .width('100%')
       .padding({ left: this.px(12), right: this.px(12) })
@@ -13343,7 +13694,7 @@ struct EntryView {
           Button('拨号')
             .fontSize(this.px(12))
             .fontColor('#333333')
-            .backgroundColor('#EFEFF0')
+            .backgroundColor(SA_FILL)
             .height(this.px(34))
             .borderRadius(this.px(17))
             .onClick(() => {
@@ -13483,7 +13834,7 @@ struct EntryView {
       TextArea({ text: this.ntDraft, placeholder: '写点什么…' })
         .fontSize(this.px(14))
         .fontColor(NOTE_INK)
-        .placeholderColor('#C9AE8C')
+        .placeholderColor(SA_INK_HINT)
         .fontFamily(TNT_FONT_FAMILY)
         .backgroundColor(Color.Transparent)
         .width('100%')
@@ -13754,7 +14105,7 @@ struct EntryView {
       Row({ space: this.px(10) }) {
         Text(`${index + 1}`)
           .fontSize(this.px(11))
-          .fontColor('#C4C4C4')
+          .fontColor(SA_INK_HINT)
           .fontFamily(TNT_FONT_FAMILY)
           .width(this.px(18))
           .textAlign(TextAlign.Center)
@@ -13853,7 +14204,7 @@ struct EntryView {
                   .width('100%')
                   .aspectRatio(1)
                   .borderRadius(this.px(5))
-                  .linearGradient({ angle: 135, colors: [[this.muTint(index), 0.0], ['#FFFFFF00', 1.0]] })
+                  .linearGradient({ angle: 135, colors: [[this.muTint(index), 0.0], ['#00FFFFFF', 1.0]] })
                 Text('♪')
                   .fontSize(this.px(30))
                   .fontColor('#B3FFFFFF')
@@ -13896,7 +14247,7 @@ struct EntryView {
           .width(this.px(40))
           .height(this.px(40))
           .borderRadius(this.px(4))
-          .linearGradient({ angle: 135, colors: [[this.muTint(this.muSong), 0.0], ['#FFFFFF00', 1.0]] })
+          .linearGradient({ angle: 135, colors: [[this.muTint(this.muSong), 0.0], ['#00FFFFFF', 1.0]] })
         Text('♪')
           .fontSize(this.px(18))
           .fontColor('#CCFFFFFF')
@@ -14065,7 +14416,7 @@ struct EntryView {
       Column({ space: this.px(7) }) {
         Text('故事的小黄花')
           .fontSize(this.px(11.5))
-          .fontColor('#B7B7B7')
+          .fontColor(SA_INK_HINT)
           .fontFamily(TNT_FONT_FAMILY)
         Text('从出生那年就飘着')
           .fontSize(this.px(11.5))
@@ -14073,7 +14424,7 @@ struct EntryView {
           .fontFamily(TNT_FONT_FAMILY)
         Text('童年的荡秋千')
           .fontSize(this.px(11.5))
-          .fontColor('#B7B7B7')
+          .fontColor(SA_INK_HINT)
           .fontFamily(TNT_FONT_FAMILY)
       }
       .width('100%')
@@ -14092,7 +14443,7 @@ struct EntryView {
     const parts = this.clock.split(':');
     const hour = Number(parts[0]) || 0;
     const minute = Number(parts[1]) || 0;
-    return ((hour % 12) + minute / 60) * 30;
+    return ((hour % 12) + minute / 60 + (this.clkSec < 0 ? 0 : this.clkSec) / 3600) * 30;
   }
 
   private clockMinuteAngle(): number {
@@ -14182,7 +14533,26 @@ struct EntryView {
           }
           .width(this.px(228))
           .height(this.px(228))
-          .rotate({ angle: this.clockMinuteAngle() })
+          .rotate({ angle: this.minAngleCont })
+          .clip(false)
+
+          // second hand: red, hairline, with a counterweight tail like a real movement
+          Stack({ alignContent: Alignment.Center }) {
+            Column()
+              .width(this.px(1.2))
+              .height(this.px(110))
+              .backgroundColor(SA_RED)
+              .offset({ y: this.px(-37) })
+            Column()
+              .width(this.px(4))
+              .height(this.px(14))
+              .borderRadius(this.px(2))
+              .backgroundColor(SA_RED)
+              .offset({ y: this.px(24) })
+          }
+          .width(this.px(228))
+          .height(this.px(228))
+          .rotate({ angle: this.secAngleCont })
           .clip(false)
 
           Column()
@@ -14240,13 +14610,13 @@ struct EntryView {
       Text(label)
         .fontSize(this.px(11))
         .fontWeight(this.clkTab === key ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.clkTab === key ? '#5079D9' : '#727272')
+        .fontColor(this.clkTab === key ? SA_BLUE_LINK : '#727272')
         .fontFamily(TNT_FONT_FAMILY)
       Column()
         .width(this.px(26))
         .height(this.px(2))
         .borderRadius(1)
-        .backgroundColor(this.clkTab === key ? '#5079D9' : Color.Transparent)
+        .backgroundColor(this.clkTab === key ? SA_BLUE_LINK : Color.Transparent)
     }
     .layoutWeight(1)
     .height('100%')
@@ -14288,7 +14658,7 @@ struct EntryView {
                     .width(this.px(38))
                     .height(this.px(22))
                     .borderRadius(this.px(11))
-                    .backgroundColor(alarm.on ? '#5079D9' : '#E8E8E9')
+                    .backgroundColor(alarm.on ? SA_BLUE_LINK : SA_FILL)
                   Column()
                     .width(this.px(20))
                     .height(this.px(20))
@@ -14317,7 +14687,7 @@ struct EntryView {
           Row() {
             Text('+  添加闹钟')
               .fontSize(this.px(12))
-              .fontColor('#5079D9')
+              .fontColor(SA_BLUE_LINK)
               .fontFamily(TNT_FONT_FAMILY)
             Blank()
           }
@@ -14339,6 +14709,99 @@ struct EntryView {
     .align(Alignment.Top)
   }
 
+  private cityParts(tz: number): number[] {
+    const t = this.cityTime(tz).split(':');
+    return [Number(t[0]) || 0, Number(t[1]) || 0];
+  }
+
+  private cityHourAngle(tz: number): number {
+    const p = this.cityParts(tz);
+    return ((p[0] % 12) + p[1] / 60) * 30;
+  }
+
+  private cityMinuteAngle(tz: number): number {
+    return this.cityParts(tz)[1] * 6;
+  }
+
+  // The world clocks are deliberately out of sync by a fixed per-city phase — the row of
+  // lobby clocks that no two agree with. The digital time stays exact.
+  private cityPhase(index: number): number {
+    const phases = [0, -13, -27, 9, -6];
+    return phases[index % phases.length];
+  }
+
+  @Builder
+  private cityDial(tz: number, phase: number) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(this.px(44))
+        .height(this.px(44))
+        .borderRadius(this.px(22))
+        .backgroundColor('#FFFFFF')
+        .border({ width: 1, color: '#141414' })
+        .shadow({ radius: this.px(3), color: '#14000000', offsetX: 0, offsetY: this.px(1) })
+
+      ForEach([0, 1, 2, 3], (tick: number) => {
+        Stack({ alignContent: Alignment.Top }) {
+          Column()
+            .width(this.px(1.4))
+            .height(this.px(4))
+            .backgroundColor('#141414')
+            .margin({ top: this.px(3) })
+        }
+        .width(this.px(44))
+        .height(this.px(44))
+        .rotate({ angle: tick * 90 })
+      }, (tick: number) => `cd-${tick}`)
+
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width(this.px(2))
+          .height(this.px(13))
+          .borderRadius(this.px(1))
+          .backgroundColor('#141414')
+          .offset({ y: this.px(-5.5) })
+      }
+      .width(this.px(44))
+      .height(this.px(44))
+      .rotate({ angle: this.cityHourAngle(tz) })
+      .clip(false)
+
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width(this.px(1.4))
+          .height(this.px(18))
+          .borderRadius(this.px(0.7))
+          .backgroundColor('#141414')
+          .offset({ y: this.px(-8) })
+      }
+      .width(this.px(44))
+      .height(this.px(44))
+      .rotate({ angle: this.cityMinuteAngle(tz) })
+      .clip(false)
+
+      Stack({ alignContent: Alignment.Center }) {
+        Column()
+          .width(this.px(0.8))
+          .height(this.px(21))
+          .backgroundColor(SA_RED)
+          .offset({ y: this.px(-7.5) })
+      }
+      .width(this.px(44))
+      .height(this.px(44))
+      .rotate({ angle: this.secAngleCont + phase * 6 })
+      .clip(false)
+
+      Column()
+        .width(this.px(3))
+        .height(this.px(3))
+        .borderRadius(this.px(1.5))
+        .backgroundColor('#141414')
+    }
+    .width(this.px(44))
+    .height(this.px(44))
+  }
+
   @Builder
   private smClockWorld() {
     Column() {
@@ -14347,6 +14810,8 @@ struct EntryView {
       ], (row: string[], index: number) => {
         Column() {
           Row() {
+            this.cityDial(Number(row[1]), this.cityPhase(index))
+
             Column({ space: this.px(2) }) {
               Text(row[0])
                 .fontSize(this.px(13))
@@ -14355,6 +14820,7 @@ struct EntryView {
             }
             .layoutWeight(1)
             .alignItems(HorizontalAlign.Start)
+            .margin({ left: this.px(12) })
             Text(this.cityTime(Number(row[1])))
               .fontSize(this.px(22))
               .fontWeight(FontWeight.Lighter)
@@ -14391,54 +14857,176 @@ struct EntryView {
     .margin({ left: this.px(12), right: this.px(12), top: this.px(4) })
   }
 
+  private tapSwPusher(key: string): void {
+    if (key === 'run') {
+      this.swRunning = !this.swRunning;
+    } else if (key === 'reset') {
+      if (!this.swRunning) {
+        this.swSec = 0;
+        this.swLaps = [];
+        this.swAngleCont = 0;
+      }
+    } else if (key === 'crown' && this.swRunning) {
+      const next = this.swLaps.slice();
+      next.push(this.swSec);
+      this.swLaps = next;
+    }
+  }
+
+  @Builder
+  private swControl(key: string, label: string, x: number, y: number, size: number, color: string) {
+    Stack({ alignContent: Alignment.Center }) {
+      Column()
+        .width(this.px(size))
+        .height(this.px(size))
+        .borderRadius(this.px(size / 2))
+        .backgroundColor(color)
+        .border({ width: 1, color: this.swPush === key ? '#66FFFFFF' : '#26FFFFFF' })
+        .shadow({
+          radius: this.px(this.swPush === key ? 2 : 7),
+          color: '#4D000000',
+          offsetX: 0,
+          offsetY: this.px(this.swPush === key ? 1 : 3)
+        })
+      if (key === 'run') {
+        if (this.swRunning) {
+          // pause bars are drawn, not a glyph: HarmonyOS Sans has no reliable '‖'
+          Row({ space: this.px(3) }) {
+            Column()
+              .width(this.px(2.6))
+              .height(this.px(11))
+              .borderRadius(this.px(1.3))
+              .backgroundColor('#FFFFFF')
+            Column()
+              .width(this.px(2.6))
+              .height(this.px(11))
+              .borderRadius(this.px(1.3))
+              .backgroundColor('#FFFFFF')
+          }
+          .alignItems(VerticalAlign.Center)
+        } else {
+          Text('▶')
+            .fontSize(this.px(size * 0.42))
+            .fontColor('#FFFFFF')
+            .fontFamily(TNT_FONT_FAMILY)
+        }
+      } else if (key === 'reset') {
+        // ring + diamond: a drawn "return to zero" mark instead of an unsupported ↺
+        Stack({ alignContent: Alignment.TopEnd }) {
+          Column()
+            .width(this.px(15))
+            .height(this.px(15))
+            .borderRadius(this.px(7.5))
+            .border({ width: 2, color: '#FFFFFF' })
+          Column()
+            .width(this.px(5))
+            .height(this.px(5))
+            .backgroundColor('#FFFFFF')
+            .rotate({ angle: 45 })
+        }
+        .width(this.px(17))
+        .height(this.px(17))
+      } else {
+        Text(label)
+          .fontSize(this.px(size * 0.42))
+          .fontColor('#FFFFFF')
+          .fontFamily(TNT_FONT_FAMILY)
+      }
+    }
+    .width(this.px(size))
+    .height(this.px(size))
+    .scale({ x: this.swPush === key ? 0.92 : 1, y: this.swPush === key ? 0.92 : 1 })
+    .position({ x: this.px(x), y: this.px(y) })
+    .onTouch((event: TouchEvent) => {
+      if (event.type === TouchType.Down) {
+        this.swPush = key;
+      } else if (event.type === TouchType.Up) {
+        this.swPush = '';
+        this.tapSwPusher(key);
+      } else if (event.type === TouchType.Cancel) {
+        this.swPush = '';
+      }
+    })
+  }
+
   @Builder
   private smClockStopwatch() {
     Column() {
-      Text(this.stopwatchText())
-        .fontSize(this.px(50))
-        .fontWeight(FontWeight.Lighter)
-        .fontColor('#333333')
-        .fontFamily(TNT_FONT_FAMILY)
-        .margin({ top: this.px(22) })
+      Stack({ alignContent: Alignment.TopStart }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Column()
+            .width(this.px(196))
+            .height(this.px(196))
+            .borderRadius(this.px(98))
+            .backgroundColor('#FFFFFF')
+            .border({ width: 2, color: '#141414' })
+            .shadow({ radius: this.px(10), color: '#14000000', offsetX: 0, offsetY: this.px(4) })
 
-      Row({ space: this.px(26) }) {
-        Button('复位')
-          .fontSize(this.px(12))
-          .fontColor('#444444')
-          .backgroundColor('#EFEFEF')
-          .height(this.px(42))
-          .borderRadius(this.px(21))
-          .width(this.px(92))
-          .enabled(!this.swRunning)
-          .opacity(this.swRunning ? 0.4 : 1)
-          .onClick(() => {
-            this.swSec = 0;
-            this.swLaps = [];
-          })
-        Button(this.swRunning ? '暂停' : '启动')
-          .fontSize(this.px(12))
-          .fontColor('#FFFFFF')
-          .backgroundColor(this.swRunning ? '#CA4549' : '#5079D9')
-          .height(this.px(42))
-          .borderRadius(this.px(21))
-          .width(this.px(92))
-          .onClick(() => { this.swRunning = !this.swRunning; })
-        Button('计次')
-          .fontSize(this.px(12))
-          .fontColor('#444444')
-          .backgroundColor('#EFEFEF')
-          .height(this.px(42))
-          .borderRadius(this.px(21))
-          .width(this.px(92))
-          .enabled(this.swRunning)
-          .opacity(this.swRunning ? 1 : 0.4)
-          .onClick(() => {
-            const next = this.swLaps.slice();
-            next.push(this.swSec);
-            this.swLaps = next;
-          })
+          ForEach([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], (tick: number) => {
+            Stack({ alignContent: Alignment.Top }) {
+              Column()
+                .width(this.px(tick % 3 === 0 ? 3 : 1.6))
+                .height(this.px(tick % 3 === 0 ? 11 : 7))
+                .backgroundColor('#141414')
+                .margin({ top: this.px(11) })
+            }
+            .width(this.px(196))
+            .height(this.px(196))
+            .rotate({ angle: tick * 30 })
+          }, (tick: number) => `swt-${tick}`)
+
+          Stack({ alignContent: Alignment.Center }) {
+            Column()
+              .width(this.px(1.2))
+              .height(this.px(96))
+              .backgroundColor(SA_RED)
+              .offset({ y: this.px(-32) })
+            Column()
+              .width(this.px(4))
+              .height(this.px(13))
+              .borderRadius(this.px(2))
+              .backgroundColor(SA_RED)
+              .offset({ y: this.px(21) })
+          }
+          .width(this.px(196))
+          .height(this.px(196))
+          .rotate({ angle: this.swAngleCont })
+          .clip(false)
+
+          Column()
+            .width(this.px(7))
+            .height(this.px(7))
+            .borderRadius(this.px(3.5))
+            .backgroundColor('#141414')
+
+          Text(this.stopwatchText())
+            .fontSize(this.px(24))
+            .fontWeight(FontWeight.Lighter)
+            .fontColor('#333333')
+            .fontFamily(TNT_FONT_FAMILY)
+            .position({ x: 0, y: this.px(120) })
+            .width(this.px(196))
+            .textAlign(TextAlign.Center)
+        }
+        .width(this.px(196))
+        .height(this.px(196))
+
+        // crown at 12 (lap) and the two chronograph pushers flanking the case
+        this.swControl('crown', '计', 78, -6, 40, '#434341')
+        this.swControl('run', this.swRunning ? '‖' : '▶', 152, 22, 34,
+          this.swRunning ? '#CA4549' : SA_BLUE_LINK)
+        this.swControl('reset', '↺', 152, 140, 34, this.swRunning ? '#BFBFBF' : '#5C5F66')
       }
-      .margin({ top: this.px(18) })
+      .width(this.px(196))
+      .height(this.px(196))
+      .margin({ top: this.px(24) })
+      .clip(false)
+
+      Text(this.swRunning ? '按压 2 点位开始/暂停，4 点位复位，顶部表冠计次' : '已停止')
+        .fontSize(this.px(9.5))
+        .fontColor(SM_CHEV)
+        .fontFamily(TNT_FONT_FAMILY)
+        .margin({ top: this.px(14) })
 
       Scroll() {
         Column() {
@@ -14484,7 +15072,7 @@ struct EntryView {
       Row({ space: this.px(18) }) {
         Button('−1 分钟')
           .fontSize(this.px(11))
-          .fontColor('#444444')
+          .fontColor(SA_INK)
           .backgroundColor('#EFEFEF')
           .height(this.px(34))
           .borderRadius(this.px(17))
@@ -14496,7 +15084,7 @@ struct EntryView {
           })
         Button('+1 分钟')
           .fontSize(this.px(11))
-          .fontColor('#444444')
+          .fontColor(SA_INK)
           .backgroundColor('#EFEFEF')
           .height(this.px(34))
           .borderRadius(this.px(17))
@@ -14512,7 +15100,7 @@ struct EntryView {
       Row({ space: this.px(18) }) {
         Button('复位')
           .fontSize(this.px(12))
-          .fontColor('#444444')
+          .fontColor(SA_INK)
           .backgroundColor('#EFEFEF')
           .height(this.px(42))
           .borderRadius(this.px(21))
@@ -14524,7 +15112,7 @@ struct EntryView {
         Button(this.tmRunning ? '暂停' : '开始')
           .fontSize(this.px(12))
           .fontColor('#FFFFFF')
-          .backgroundColor('#5079D9')
+          .backgroundColor(SA_BLUE_LINK)
           .height(this.px(42))
           .borderRadius(this.px(21))
           .width(this.px(100))
@@ -14766,7 +15354,7 @@ struct EntryView {
         Blank()
         Text('刷新')
           .fontSize(this.px(11))
-          .fontColor('#3157C8')
+          .fontColor(SA_BLUE_LINK)
           .fontFamily(TNT_FONT_FAMILY)
           .padding({ left: this.px(10), right: this.px(10), top: this.px(6), bottom: this.px(6) })
           .onClick(() => {
@@ -14819,7 +15407,7 @@ struct EntryView {
                 .fontFamily(TNT_FONT_FAMILY)
               Text('重试')
                 .fontSize(this.px(12))
-                .fontColor('#3157C8')
+                .fontColor(SA_BLUE_LINK)
                 .fontFamily(TNT_FONT_FAMILY)
                 .padding({ left: this.px(12), right: this.px(12), top: this.px(6), bottom: this.px(6) })
                 .borderRadius(this.px(8))
@@ -15033,7 +15621,7 @@ struct EntryView {
           })
         Text('今天')
           .fontSize(this.px(11))
-          .fontColor('#D03A34')
+          .fontColor(SA_RED)
           .fontFamily(TNT_FONT_FAMILY)
           .height(this.px(34))
           .padding({ left: this.px(8), right: this.px(4) })
@@ -15068,12 +15656,12 @@ struct EntryView {
                   .width(this.px(30))
                   .height(this.px(30))
                   .borderRadius(this.px(15))
-                  .backgroundColor(day === this.calSel ? '#D03A34' : Color.Transparent)
-                  .border({ width: day === this.calSel ? 0 : 1, color: '#D03A34' })
+                  .backgroundColor(day === this.calSel ? SA_RED : Color.Transparent)
+                  .border({ width: day === this.calSel ? 0 : 1, color: SA_RED })
               }
               Text(day === 0 ? '' : `${day}`)
                 .fontSize(this.px(13))
-                .fontColor(day === this.calSel ? '#FFFFFF' : (this.calIsToday(day) ? '#D03A34' : '#444444'))
+                .fontColor(day === this.calSel ? '#FFFFFF' : (this.calIsToday(day) ? SA_RED : SA_INK))
                 .fontFamily(TNT_FONT_FAMILY)
             }
             .width('100%')
@@ -15119,7 +15707,7 @@ struct EntryView {
     Row({ space: this.px(12) }) {
       Text(time)
         .fontSize(this.px(11))
-        .fontColor('#D03A34')
+        .fontColor(SA_RED)
         .fontFamily(TNT_FONT_FAMILY)
         .width(this.px(44))
       Column({ space: this.px(2) }) {
@@ -15335,7 +15923,7 @@ struct EntryView {
                   Text(mail.subject)
                     .fontSize(this.px(13))
                     .fontWeight(mail.unread ? FontWeight.Medium : FontWeight.Normal)
-                    .fontColor('#222222')
+                    .fontColor(SA_INK)
                     .fontFamily(TNT_FONT_FAMILY)
                     .maxLines(1)
                   Text(mail.snippet)
@@ -15393,7 +15981,7 @@ struct EntryView {
         Text(this.smMails()[this.mailSel].subject)
           .fontSize(this.px(16))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#222222')
+          .fontColor(SA_INK)
           .fontFamily(TNT_FONT_FAMILY)
         Row({ space: this.px(8) }) {
           Text(this.smMails()[this.mailSel].sender)
@@ -15427,14 +16015,14 @@ struct EntryView {
         Button('回复')
           .fontSize(this.px(11.5))
           .fontColor('#333333')
-          .backgroundColor('#EFEFF0')
+          .backgroundColor(SA_FILL)
           .height(this.px(32))
           .borderRadius(this.px(16))
           .onClick(() => this.notify('示例环境不发送邮件'))
         Button('转发')
           .fontSize(this.px(11.5))
           .fontColor('#333333')
-          .backgroundColor('#EFEFF0')
+          .backgroundColor(SA_FILL)
           .height(this.px(32))
           .borderRadius(this.px(16))
           .onClick(() => this.notify('示例环境不发送邮件'))
@@ -15442,7 +16030,7 @@ struct EntryView {
         Button('删除')
           .fontSize(this.px(11.5))
           .fontColor('#D44D44')
-          .backgroundColor('#FFF1F0')
+          .backgroundColor('#14D44D44')
           .height(this.px(32))
           .borderRadius(this.px(16))
           .onClick(() => {
@@ -15494,7 +16082,7 @@ struct EntryView {
         .layoutWeight(1)
         .height(this.px(32))
         .padding({ left: this.px(12), right: this.px(10) })
-        .backgroundColor('#EFEFF0')
+        .backgroundColor(SA_FILL)
         .borderRadius(this.px(16))
       }
       .width('100%')
@@ -15542,7 +16130,7 @@ struct EntryView {
 
         Grid() {
           ForEach([
-            ['锤', '锤子科技', '#D03A34'], ['京', '京东', '#E65C53'], ['微', '微博', '#D44D44'],
+            ['锤', '锤子科技', SA_RED], ['京', '京东', '#E65C53'], ['微', '微博', '#D44D44'],
             ['知', '知乎', '#4A7BD9'], ['豆', '豆瓣', '#5BA36E'], ['哔', '哔哩哔哩', '#7BA7D9']
           ], (tile: string[]) => {
             GridItem() {
@@ -16040,7 +16628,7 @@ struct EntryView {
     .height(this.sysMax ? '94%' : (this.compact() ? '88%' : this.px(640)))
     .backgroundColor(WIN_SURFACE)
     .borderRadius(this.px(10))
-    .border({ width: 1, color: '#5A647366' })
+    .border({ width: 1, color: SA_DIVIDER })
     .shadow({
       radius: this.px(36 + this.winLift(this.sysDragging, this.sysHover)),
       color: this.sysDragging ? '#8A000000' : '#70000000',
@@ -16140,7 +16728,7 @@ struct EntryView {
       .width('100%')
       .height(this.px(30))
       .padding({ left: this.px(14), right: this.px(14) })
-      .backgroundColor('#E7ECF3')
+      .backgroundColor(SA_FILL)
       .border({ width: { bottom: 1 }, color: WIN_LINE })
 
       if (this.sysProcs.length === 0) {
@@ -16151,7 +16739,7 @@ struct EntryView {
           if (this.sysRestricted) {
             Text('系统沙箱限制：仅能显示可访问的应用任务')
               .fontSize(this.px(10))
-              .fontColor('#8A93A0')
+              .fontColor(SA_INK_TIP)
           }
         }
         .width('100%')
@@ -16166,7 +16754,7 @@ struct EntryView {
                   Circle()
                     .width(this.px(7))
                     .height(this.px(7))
-                    .fill(item.system ? '#9AA3AF' : WIN_ACCENT)
+                    .fill(item.system ? SA_INK_SUB : WIN_ACCENT)
                   Text(item.name)
                     .fontSize(this.px(11.5))
                     .fontColor(WIN_INK)
@@ -16185,7 +16773,7 @@ struct EntryView {
                   .width(this.px(80))
                 Text(item.cpu >= 0 ? `${item.cpu}%` : '—')
                   .fontSize(this.px(11))
-                  .fontColor(item.cpu >= 20 ? '#B3261E' : WIN_INK)
+                  .fontColor(item.cpu >= 20 ? SA_RED : WIN_INK)
                   .width(this.px(70))
                 Text(item.memKb >= 0 ? `${(item.memKb / 1024).toFixed(1)} MB` : '—')
                   .fontSize(this.px(11))
@@ -16195,9 +16783,9 @@ struct EntryView {
               .width('100%')
               .height(this.px(31))
               .padding({ left: this.px(14), right: this.px(14) })
-              .backgroundColor(this.sysSelectedPid === item.pid ? '#D8E9FB' :
-                (index % 2 === 0 ? '#FFFFFF' : '#F7F9FC'))
-              .border({ width: { bottom: 1 }, color: '#EDF0F4' })
+              .backgroundColor(this.sysSelectedPid === item.pid ? '#1F5C89F2' :
+                (index % 2 === 0 ? '#FFFFFF' : SA_PAGE))
+              .border({ width: { bottom: 1 }, color: SA_DIVIDER })
               .onClick(() => { this.sysSelectedPid = item.pid; })
             }, (item: SysProcess) => `${item.pid}_${item.cpu}_${item.memKb}_${item.state}`)
           }
@@ -16285,7 +16873,7 @@ struct EntryView {
                 .width('100%')
                 .height(this.px(8))
                 .borderRadius(this.px(4))
-                .backgroundColor('#E2E7EF')
+                .backgroundColor(SA_FILL)
               Row()
                 .width(`${this.sysMemTotalKb > 0 ? Math.min(100, Math.round(this.sysMemUsedKb / this.sysMemTotalKb * 100)) : 0}%`)
                 .height(this.px(8))
@@ -16365,7 +16953,7 @@ struct EntryView {
             .height(this.px(30))
             .fontSize(this.px(12))
             .fontColor('#FFFFFF')
-            .backgroundColor(this.aiCleanBusy ? '#8A97A8' : '#1E5BB8')
+            .backgroundColor(this.aiCleanBusy ? SA_INK_TIP : SA_BLUE)
             .borderRadius(this.px(6))
             .padding({ left: this.px(16), right: this.px(16) })
             .enabled(!this.aiCleanBusy)
@@ -16381,8 +16969,8 @@ struct EntryView {
             Button(`一键释放 ${this.fmSize(this.aiCleanBytes)}`)
               .height(this.px(30))
               .fontSize(this.px(12))
-              .fontColor('#FFFFFF')
-              .backgroundColor('#2E7D32')
+              .fontColor(SA_INK)
+              .backgroundColor(SA_GREEN)
               .borderRadius(this.px(6))
               .padding({ left: this.px(16), right: this.px(16) })
               .onClick(() => this.runAiDiskClean())
@@ -16399,7 +16987,7 @@ struct EntryView {
             .fontColor(WIN_MUTED)
             .width('100%')
             .padding(this.px(10))
-            .backgroundColor('#F2F6FB')
+            .backgroundColor(SA_PAGE)
             .borderRadius(this.px(6))
         }
 
@@ -16416,7 +17004,7 @@ struct EntryView {
                   .width(this.px(36))
                   .height(this.px(36))
                   .borderRadius(this.px(8))
-                  .backgroundColor('#1E5BB8')
+                  .backgroundColor(SA_BLUE)
                 this.sysGlyph('disk', '#FFFFFF', 20)
               }
               .width(this.px(36))
@@ -16443,12 +17031,12 @@ struct EntryView {
                     .width('100%')
                     .height(this.px(8))
                     .borderRadius(this.px(4))
-                    .backgroundColor('#E2E7EF')
+                    .backgroundColor(SA_FILL)
                   Row()
                     .width(`${this.diskUsedPercent(disk)}%`)
                     .height(this.px(8))
                     .borderRadius(this.px(4))
-                    .backgroundColor(this.diskUsedPercent(disk) >= 90 ? '#C42B1C' : WIN_ACCENT)
+                    .backgroundColor(this.diskUsedPercent(disk) >= 90 ? SA_RED : WIN_ACCENT)
                 }
                 .width('100%')
                 Row() {
@@ -16504,8 +17092,8 @@ struct EntryView {
             Circle()
               .width(this.px(9))
               .height(this.px(9))
-              .fill(this.netAssistantChecked ? '#E53935' : '#F9A825')
-              .shadow({ radius: this.px(6), color: this.netAssistantChecked ? '#66E53935' : '#66F9A825' })
+              .fill(this.netAssistantChecked ? SA_RED : SA_ORANGE)
+              .shadow({ radius: this.px(6), color: this.netAssistantChecked ? '#66D44D44' : '#66FFA826' })
             Column({ space: this.px(2) }) {
               Text('AI 助手')
                 .fontSize(this.px(11))
@@ -16533,9 +17121,9 @@ struct EntryView {
           }
           .width('100%')
           .padding(this.px(10))
-          .backgroundColor('#FDF3F2')
+          .backgroundColor('#14D44D44')
           .borderRadius(this.px(6))
-          .border({ width: 1, color: '#F2C4BE' })
+          .border({ width: 1, color: '#33D44D44' })
           .margin({ left: this.px(12), right: this.px(12), bottom: this.px(6) })
         }
 
@@ -16554,7 +17142,7 @@ struct EntryView {
             .width('100%')
             .height(this.px(30))
             .padding({ left: this.px(14) })
-            .backgroundColor('#E7ECF3')
+            .backgroundColor(SA_FILL)
             .border({ width: { bottom: 1 }, color: WIN_LINE })
 
             ForEach(this.devicesOf(group), (device: SysDevice) => {
@@ -16563,26 +17151,26 @@ struct EntryView {
                 Circle()
                   .width(this.px(7))
                   .height(this.px(7))
-                  .fill(device.alert ? '#E53935' : '#00000000')
-                this.sysGlyph(this.deviceIcon(group), device.alert ? '#E53935' : WIN_MUTED, 14)
+                  .fill(device.alert ? SA_RED : '#00000000')
+                this.sysGlyph(this.deviceIcon(group), device.alert ? SA_RED : WIN_MUTED, 14)
                 Text(device.name)
                   .fontSize(this.px(11.5))
-                  .fontColor(device.alert ? '#B3261E' : WIN_INK)
+                  .fontColor(device.alert ? SA_RED : WIN_INK)
                   .maxLines(1)
                   .constraintSize({ maxWidth: '45%' })
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
                 Blank()
                 Text(device.detail)
                   .fontSize(this.px(10.5))
-                  .fontColor(device.alert ? '#B3261E' : WIN_MUTED)
+                  .fontColor(device.alert ? SA_RED : WIN_MUTED)
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
               }
               .width('100%')
               .height(this.px(30))
               .padding({ left: this.px(14), right: this.px(14) })
-              .backgroundColor(device.alert ? '#FDF3F2' : '#FFFFFF')
-              .border({ width: { bottom: 1 }, color: '#EFF2F6' })
+              .backgroundColor(device.alert ? '#14D44D44' : '#FFFFFF')
+              .border({ width: { bottom: 1 }, color: SA_DIVIDER })
             }, (device: SysDevice) => `${device.group}:${device.name}:${device.detail}:${device.alert}`)
           }
           .width('100%')
@@ -16872,9 +17460,9 @@ struct EntryView {
     .padding(25)
     .borderRadius(23)
     .backgroundColor(GLASS_BG)
-    .backdropBlur(24)
+    .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
     .border({ width: 1, color: '#66FFFFFF' })
-    .shadow({ radius: 28, color: '#66000000', offsetX: 0, offsetY: 14 })
+    .shadow({ radius: 28, color: SA_SHADOW_PANEL_COLOR, offsetX: 0, offsetY: 14 })
   }
 
   private capsuleDragData(text: string): UDC.UnifiedData {
@@ -18357,7 +18945,7 @@ struct EntryView {
       if (this.capsuleVoiceError.length > 0) {
         Text(this.capsuleVoiceError)
           .fontSize(this.px(10))
-          .fontColor('#B3261E')
+          .fontColor(SA_RED)
           .lineHeight(this.px(16))
           .width('100%')
       }
@@ -18622,7 +19210,7 @@ struct EntryView {
             Text(this.wallpaperDynamic ? '使用中' : '已关闭')
               .fontSize(this.px(9))
               .fontColor(this.wallpaperDynamic ? '#FFFFFF' : PANEL_FAINT)
-              .backgroundColor(this.wallpaperDynamic ? '#C25B6FD8' : '#0F000000')
+              .backgroundColor(this.wallpaperDynamic ? '#C25C89F2' : '#0F000000')
               .borderRadius(this.px(7))
               .padding({ left: this.px(6), right: this.px(6), top: this.px(2), bottom: this.px(2) })
           }
@@ -18630,7 +19218,7 @@ struct EntryView {
             ForEach(['清晨', '白天', '黄昏', '夜晚'], (label: string, i: number) => {
               Text(label)
                 .fontSize(this.px(10))
-                .fontColor(this.wallpaperDynamic && this.dynamicWallpaperBucket() === i ? '#5B6FD8' : PANEL_MUTED)
+                .fontColor(this.wallpaperDynamic && this.dynamicWallpaperBucket() === i ? SA_BLUE : PANEL_MUTED)
                 .fontWeight(this.wallpaperDynamic && this.dynamicWallpaperBucket() === i ?
                   FontWeight.Medium : FontWeight.Normal)
             }, (label: string) => label)
@@ -18644,7 +19232,7 @@ struct EntryView {
         .alignItems(HorizontalAlign.Start)
         .layoutWeight(1)
         Toggle({ type: ToggleType.Switch, isOn: this.wallpaperDynamic })
-          .selectedColor('#5B6FD8')
+          .selectedColor(SA_BLUE)
           .switchPointColor('#FFFFFF')
           .onChange((isOn: boolean) => this.setDynamicWallpaper(isOn))
       }
@@ -18667,7 +19255,7 @@ struct EntryView {
                 .border({
                   width: this.px(2),
                   color: this.wallpaperDynamic && this.dynamicWallpaperBucket() === slot ?
-                    '#E65B7BD5' : '#00000000'
+                    '#E65C89F2' : '#00000000'
                 })
               Text('更换')
                 .fontSize(this.px(8))
@@ -18680,7 +19268,7 @@ struct EntryView {
             Text(this.dynamicSlotLabel(slot))
               .fontSize(this.px(9.5))
               .fontColor(this.wallpaperDynamic && this.dynamicWallpaperBucket() === slot ?
-                '#5B6FD8' : PANEL_MUTED)
+                SA_BLUE : PANEL_MUTED)
               .margin({ top: this.px(3) })
           }
           .onClick(() => { this.dynamicSlotEdit = slot; })
@@ -18768,14 +19356,14 @@ struct EntryView {
           .objectFit(ImageFit.Cover)
           .border({
             width: this.px(2),
-            color: this.wallpaperMarked(index) ? '#E65B7BD5' : '#00000000'
+            color: this.wallpaperMarked(index) ? '#E65C89F2' : '#00000000'
           })
           .shadow({ radius: this.px(7), color: '#40000000', offsetX: 0, offsetY: this.px(3) })
         if (this.wallpaperMarked(index)) {
           Text(this.dynamicSlotEdit >= 0 ? '已选' : '使用中')
             .fontSize(this.px(9))
             .fontColor('#FFFFFF')
-            .backgroundColor('#C25B6FD8')
+            .backgroundColor('#C25C89F2')
             .borderRadius(this.px(7))
             .padding({ left: this.px(6), right: this.px(6), top: this.px(3), bottom: this.px(3) })
             .margin({ top: this.px(6), right: this.px(6) })
@@ -19212,7 +19800,7 @@ struct EntryView {
           Text(this.aiBusy ? '停止' : '发送')
             .fontSize(12)
             .fontColor('#FFFFFF')
-            .backgroundColor('#B3261E')
+            .backgroundColor(SA_RED)
             .borderRadius(10)
             .padding({ left: 17, right: 17, top: 10, bottom: 10 })
             .onClick(() => {
@@ -19224,8 +19812,8 @@ struct EntryView {
             })
           Text(this.voiceRecording ? '■ 结束' : '● 按住说话')
             .fontSize(11)
-            .fontColor(this.voiceRecording ? '#B3261E' : PANEL_INK)
-            .border({ width: 1, color: this.voiceRecording ? '#B3261E' : '#1F000000' })
+            .fontColor(this.voiceRecording ? SA_RED : PANEL_INK)
+            .border({ width: 1, color: this.voiceRecording ? SA_RED : '#1F000000' })
             .borderRadius(10)
             .margin({ left: 8 })
             .padding({ left: 14, right: 14, top: 9, bottom: 9 })
@@ -19364,7 +19952,7 @@ struct EntryView {
               Toggle({ type: ToggleType.Switch, isOn: this.aiConfig.stream })
                 .width(42)
                 .height(24)
-                .selectedColor('#B3261E')
+                .selectedColor(SA_RED)
                 .onChange((isOn: boolean) => {
                   this.aiConfig.stream = isOn;
                 })
@@ -19380,7 +19968,7 @@ struct EntryView {
                 .enabled(this.aiProvider(this.aiConfig.provider).voice)
                 .width(42)
                 .height(24)
-                .selectedColor('#B3261E')
+                .selectedColor(SA_RED)
                 .onChange((isOn: boolean) => {
                   this.aiConfig.voiceReply = isOn;
                 })
@@ -19486,7 +20074,7 @@ struct EntryView {
               Toggle({ type: ToggleType.Switch, isOn: this.aiConfig.contextEnabled })
                 .width(42)
                 .height(24)
-                .selectedColor('#B3261E')
+                .selectedColor(SA_RED)
                 .onChange((isOn: boolean) => {
                   this.aiConfig.contextEnabled = isOn;
                 })
@@ -19534,7 +20122,7 @@ struct EntryView {
       if (this.aiError.length > 0) {
         Text(this.aiError)
           .fontSize(10)
-          .fontColor('#B3261E')
+          .fontColor(SA_RED)
           .lineHeight(15)
           .margin({ top: 8 })
       }
@@ -19605,6 +20193,13 @@ struct EntryView {
       }
       .width('100%')
       .height('100%')
+
+      Text(R3_BUILD + ' · ' + Math.round(this.screenWidth) + '×' + Math.round(this.screenHeight) +
+        'vp · d=' + vp2px(1).toFixed(2) + ' · u=' + this.ui().toFixed(3))
+        .fontSize(10)
+        .fontColor('#73FFFFFF')
+        .position({ x: this.px(10), y: this.px(6) })
+        .hitTestBehavior(HitTestMode.None)
 
       if (this.toast) {
         Text(this.toast)
@@ -19958,26 +20553,28 @@ struct EntryView {
           .hitTestBehavior(HitTestMode.None)
       }
 
-      if (this.smApp !== 'none') {
+      if (this.smWins.length > 0) {
         Stack({ alignContent: Alignment.Center }) {
-          Column()
-            .width('100%')
-            .height('100%')
-            .backgroundColor(Color.Transparent)
-            .onClick(() => {
-              // The hot-corner dwell-release lands here too: the touch went
-              // down before the overview was up, so ignore fresh releases.
-              if (Date.now() - this.overviewOpenedAt < 1500) {
-                return;
-              }
-              hilog.info(0x0000, 'R3ONE', 'sm backdrop close app=' + this.smApp);
-              this.closeSmartisan();
+          // Every open window is its own record: app never changes for a record, so the
+          // content dispatch stays correct (a shared builder driven by smApp would go stale).
+          ForEach(this.visibleWins(), (w: SmWin) => {
+            Column() {
+              this.smWindowContent(w.app, this.winWidth(w), this.winHeight(w), w.max)
+            }
+            .offset({ x: w.x, y: w.y })
+            .shadow({
+              radius: this.px(w.app === this.smApp ? 30 : 16),
+              color: w.app === this.smApp ? '#59000000' : '#33000000',
+              offsetX: 0,
+              offsetY: this.px(w.app === this.smApp ? 20 : 10)
             })
-          Column() {
-            this.smWindow()
-          }
-          .offset({ x: this.smWinX, y: this.smWinY })
-          .hitTestBehavior(HitTestMode.Default)
+            .hitTestBehavior(HitTestMode.Default)
+            .onClick(() => {
+              if (w.app !== this.smApp) {
+                this.raiseWin(w.app);
+              }
+            })
+          }, (w: SmWin) => `win-${w.id}-${w.app}`)
           if (this.sceneSplit.length > 0) {
             Column() {
               this.sceneCompanion()
@@ -20041,7 +20638,7 @@ struct EntryView {
       .borderRadius({ topRight: this.px(9), bottomRight: this.px(9) })
       .border({ width: { top: 1, bottom: 1, right: 1 }, color: '#59FFFFFF' })
       .shadow({ radius: this.px(10), color: '#29000000', offsetX: this.px(2), offsetY: this.px(3) })
-      .position({ x: this.px(36), y: Math.round((this.screenHeight - this.px(52)) / 2) })
+      .position({ x: 0, y: Math.round((this.screenHeight - this.px(52)) / 2) })
       .visibility(this.controlOpen || this.recentsOpen || this.powerOpen ? Visibility.Hidden : Visibility.Visible)
       .animation({ duration: 150, curve: Curve.EaseOut })
       .onHover((hot: boolean) => {
