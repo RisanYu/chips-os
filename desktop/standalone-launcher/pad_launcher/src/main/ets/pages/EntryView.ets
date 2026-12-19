@@ -9800,6 +9800,27 @@ struct EntryView {
     .alignItems(HorizontalAlign.Start)
   }
 
+  private appendRunningApps(list: DesktopApp[]): DesktopApp[] {
+    // running apps that are not pinned still need a dock slot; the focused built-in is matched
+    // through smPanelMatchesItem because window records only exist for the "extra" kinds
+    if (this.smApp !== 'none') {
+      for (const app of this.apps) {
+        if (!list.some((r: DesktopApp) => r.key === app.key) && this.smPanelMatchesItem(app)) {
+          list.push(app);
+          break;
+        }
+      }
+    }
+    for (const w of this.smWins) {
+      for (const app of this.apps) {
+        if (this.smExtraKind(app) === w.app && !list.some((r: DesktopApp) => r.key === app.key)) {
+          list.push(app);
+        }
+      }
+    }
+    return list;
+  }
+
   private dockApps(): DesktopApp[] {
     if (this.dockKeys.length > 0) {
       const result: DesktopApp[] = [];
@@ -9810,32 +9831,14 @@ struct EntryView {
         }
       }
       if (result.length > 0) {
-        // running apps that are not pinned still need a dock slot; the focused built-in is matched
-        // through smPanelMatchesItem because window records only exist for the "extra" kinds
-        if (this.smApp !== 'none') {
-          for (const app of this.apps) {
-            if (!result.some((r: DesktopApp) => r.key === app.key) && this.smPanelMatchesItem(app)) {
-              result.push(app);
-              break;
-            }
-          }
-        }
-        for (const w of this.smWins) {
-          for (const app of this.apps) {
-            if (this.smExtraKind(app) === w.app &&
-              !result.some((r: DesktopApp) => r.key === app.key)) {
-              result.push(app);
-            }
-          }
-        }
-        return result;
+        return this.appendRunningApps(result);
       }
     }
     const pinned = this.pinnedApps()
       .filter((app: DesktopApp) => !this.dockAppHidden(app))
       .slice(0, TNT_DOCK_COUNT);
     if (pinned.length >= TNT_DOCK_COUNT) {
-      return pinned;
+      return this.appendRunningApps(pinned);
     }
     const chosen: DesktopApp[] = pinned.slice();
     const dockLimit = 10;
@@ -9850,7 +9853,7 @@ struct EntryView {
         chosen.push(app);
       }
     }
-    return chosen;
+    return this.appendRunningApps(chosen);
   }
 
   private dockAppHidden(app: DesktopApp): boolean {
