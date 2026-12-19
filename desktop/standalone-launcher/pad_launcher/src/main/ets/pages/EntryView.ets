@@ -15854,6 +15854,12 @@ struct EntryView {
   }
 
   private smMails(): SmMail[] {
+    // a real machine has no fabricated inbox; the sample threads stay in smMailsDemo()
+    // until mail is wired to an actual provider
+    return [];
+  }
+
+  private smMailsDemo(): SmMail[] {
     return [
       {
         sender: '陈静', subject: '冬季版设计稿 v3', time: '10:20', unread: true, tint: '#C79BD9',
