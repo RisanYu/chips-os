@@ -33,7 +33,7 @@ orig = s
 # add serial console to the OpenHarmony entry only (Recovery already has it)
 s = s.replace(
     'linux /boot/bzImage quiet console=tty0 audit=0',
-    'linux /boot/bzImage quiet console=tty0 console=ttyS0,115200n8 audit=0')
+    'linux /boot/bzImage quiet console=tty0 console=ttyS0,115200n8 i8042.notimeout i8042.nomux i8042.reset audit=0')
 if 'set timeout=' in s:
     s = re.sub(r'set timeout=\S+', 'set timeout=2', s, count=1)
 else:
