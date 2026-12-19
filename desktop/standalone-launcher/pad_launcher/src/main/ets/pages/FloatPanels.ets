@@ -234,16 +234,28 @@ struct FloatPanels {
           })
       }
       if (this.mode !== 'capsule') {
-        Text('设')
-          .fontSize(11)
-          .fontColor(MUTED)
-          .width(30)
-          .height(30)
-          .textAlign(TextAlign.Center)
-          .borderRadius(15)
-          .backgroundColor(this.settingsOpen ? CHIP : '#00000000')
-          .margin({ right: 4 })
-          .onClick(() => { this.settingsOpen = !this.settingsOpen; })
+        Stack({ alignContent: Alignment.Center }) {
+          Column({ space: 5 }) {
+            Row() {
+              Column().width(6).height(6).borderRadius(3).backgroundColor(MUTED)
+              Column().width(11).height(2).borderRadius(1).backgroundColor(MUTED).opacity(0.45)
+            }
+            .width(18)
+            .justifyContent(FlexAlign.Start)
+            Row() {
+              Column().width(11).height(2).borderRadius(1).backgroundColor(MUTED).opacity(0.45)
+              Column().width(6).height(6).borderRadius(3).backgroundColor(MUTED)
+            }
+            .width(18)
+            .justifyContent(FlexAlign.End)
+          }
+        }
+        .width(30)
+        .height(30)
+        .borderRadius(15)
+        .backgroundColor(this.settingsOpen ? CHIP : '#00000000')
+        .margin({ right: 4 })
+        .onClick(() => { this.settingsOpen = !this.settingsOpen; })
       }
       Text('×')
         .fontSize(20)
