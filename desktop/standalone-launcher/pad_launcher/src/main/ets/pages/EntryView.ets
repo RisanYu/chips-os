@@ -9810,14 +9810,22 @@ struct EntryView {
         }
       }
       if (result.length > 0) {
-        // an app launched from the drawer but not pinned still needs a dock slot while it runs;
-        // reuse dockAppRunning so bundle-matched apps (settings, files) are covered too
-        for (const app of this.apps) {
-          if (result.length >= TNT_DOCK_COUNT + 6) {
-            break;
+        // running apps that are not pinned still need a dock slot; the focused built-in is matched
+        // through smPanelMatchesItem because window records only exist for the "extra" kinds
+        if (this.smApp !== 'none') {
+          for (const app of this.apps) {
+            if (!result.some((r: DesktopApp) => r.key === app.key) && this.smPanelMatchesItem(app)) {
+              result.push(app);
+              break;
+            }
           }
-          if (!result.some((r: DesktopApp) => r.key === app.key) && this.dockAppRunning(app, false)) {
-            result.push(app);
+        }
+        for (const w of this.smWins) {
+          for (const app of this.apps) {
+            if (this.smExtraKind(app) === w.app &&
+              !result.some((r: DesktopApp) => r.key === app.key)) {
+              result.push(app);
+            }
           }
         }
         return result;
