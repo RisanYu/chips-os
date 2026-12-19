@@ -8334,7 +8334,7 @@ struct EntryView {
     .borderRadius(this.px(SA_R_CARD))
     .backgroundColor(GLASS_BG)
     .backgroundBlurStyle(BlurStyle.Thin, { colorMode: ThemeColorMode.LIGHT })
-    .border({ width: 1, color: '#73FFFFFF' })
+    .border({ width: 1, color: '#2EFFFFFF' })
     .shadow({ radius: this.px(SA_SHADOW_PANEL_R), color: SA_SHADOW_PANEL_COLOR, offsetX: -8, offsetY: 0 })
     .allowDrop([UTD.UniformDataType.PLAIN_TEXT, UTD.UniformDataType.FILE])
     .onDrop((event?: DragEvent) => {
@@ -20133,7 +20133,7 @@ struct EntryView {
     .position({ x: this.aiPanelX(), y: 0 })
     .backgroundColor('#2EFFFFFF')
     .backdropBlur(28)
-    .border({ width: 1, color: '#73FFFFFF' })
+    .border({ width: 1, color: '#2EFFFFFF' })
     .shadow({ radius: 28, color: '#66000000', offsetX: -8, offsetY: 0 })
   }
 

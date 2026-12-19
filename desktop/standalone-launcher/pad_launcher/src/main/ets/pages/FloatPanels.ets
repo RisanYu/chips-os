@@ -1780,5 +1780,9 @@ private wsKindLabel(kind: string): string {
     .width('100%')
     .height('100%')
     .backgroundColor('#00000000')
+    // the glass backdrop is a square layer; without this clip its corners poke out of the
+    // rounded panel and read as a faint rectangle on the wallpaper
+    .borderRadius(SA_R_CARD)
+    .clip(true)
   }
 }
