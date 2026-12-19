@@ -655,6 +655,7 @@ const FAINT = '#87857F';
 const ACCENT = '#C92A32';
 const CAPSULE = '#7189DD';
 const CAPSULE_LIGHT = '#B9C9FF';
+const CPANEL_BG: string = '#D9F4F7FA'; // control panel needs a denser fill: at 30% white the tile labels wash out on a bright wallpaper
 const PANEL_INK = '#0A0C0F';
 const PANEL_MUTED = '#2A2D33';
 const PANEL_FAINT = '#4A4E55';
@@ -9516,9 +9517,9 @@ struct EntryView {
     .height('100%')
     .padding(this.px(16))
     .borderRadius(this.px(SA_R_CARD))
-    .backgroundColor(GLASS_BG)
+    .backgroundColor(CPANEL_BG)
     .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, { colorMode: ThemeColorMode.LIGHT })
-    .border({ width: 1, color: '#66FFFFFF' })
+    .border({ width: 1, color: '#2EFFFFFF' })
     .shadow({ radius: this.px(SA_SHADOW_PANEL_R), color: SA_SHADOW_PANEL_COLOR, offsetX: this.px(-8), offsetY: this.px(14) })
   }
 
