@@ -5,7 +5,7 @@
 set -u
 : "${GTOKEN:?GTOKEN not set}"
 OWNER=RisanYu
-REPO=openharmony-tnt-desktop
+REPO=chips-os
 TAG=v0.3.1-revolution-iii-uefi
 API="https://api.github.com/repos/$OWNER/$REPO"
 UP="https://uploads.github.com/repos/$OWNER/$REPO"

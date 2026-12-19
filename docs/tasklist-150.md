@@ -20,7 +20,7 @@
 | 6 | 迁移 WSL 并清理 C 盘空间 | 已完成 | — |
 | 7 | 实现一步台前调度面板 | 进行中 | 面板已实现；QEMU 实测：经应用商店「一步」卡片点击唤出，左侧玻璃面板渲染完整、约 15 秒自动收起；真实触摸拖拽起手在 uitest 注入下无法复现（见 #146） |
 | 8 | 实现原生闪念胶囊功能 | 已完成 | — |
-| 9 | 发布 Revolution III 到 GitHub | 进行中 | 仓库 RisanYu/openharmony-tnt-desktop 已建立，发布收尾中（见 #35） |
+| 9 | 发布 Revolution III 到 GitHub | 进行中 | 仓库 RisanYu/chips-os 已建立，发布收尾中（见 #35） |
 | 10 | 制作 TNT 风格 Revolution III 宣传片 | 进行中 | 用户指令暂停；素材/分镜/配音已产出于 promo/，未成片 |
 | 11 | 实现云端 AI 侧边栏与实时语音讨论 | 进行中 | AI 侧栏/云 API/语音已实现（README）；真机服务商调用与语音待验证 |
 | 12 | 设计无线 TNT 跨设备能力 | 进行中 | LAN 发现/配对/文件传输/远程拉起已实现；明文协议，真机互通待验证 |
@@ -46,7 +46,7 @@
 | 32 | 实现 HarmonyOS 设备局域网互联兼容 | 进行中 | 自定义开放协议，非软总线；原生 HarmonyOS 需同协议实现 |
 | 33 | 修复 Revolution 桌面窗口输入路由 | 进行中 | 最新提交含窗口重试与 UIAbility 兜底，仍在修 |
 | 34 | 提取 R1 固件中的 TNT 核心交互 | 进行中 | R1 固件素材与官方 layout.xml 已提取（E:/smartisan-duo-work/r1-analysis） |
-| 35 | 发布已验证的 Revolution III 到 GitHub | 进行中 | 发布目标 RisanYu/openharmony-tnt-desktop |
+| 35 | 发布已验证的 Revolution III 到 GitHub | 进行中 | 发布目标 RisanYu/chips-os |
 | 36 | stage42 诊断补丁:恢复串口 shell 并定位图形服务崩溃 | 已完成 | — |
 | 37 | 重建内核使 composer 匹配 virtio DRM 并验证图形桌面 | 已完成 | — |
 | 38 | 修复 composer DRM open 竞态并重建验证图形桌面 | 已完成 | — |

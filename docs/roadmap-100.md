@@ -166,7 +166,7 @@
 - **48**：流式输出嵌入 UI —— AI 侧栏流式聊天（README）。
 - **68**：跨端连接双端确认 —— TCP 18081 配对码机制（README、`CrossDeviceProtocol.ts`）。
 - **96**：开源规范文档 —— README.md / CONTRIBUTING.md / CODE_OF_CONDUCT.md 已入库。
-- **97**：命名与 GitHub —— 定名 Revolution III；公开仓库 `RisanYu/openharmony-tnt-desktop`（发布收尾见任务 #9/#35）。
+- **97**：命名与 GitHub —— 定名 Revolution III；公开仓库 `RisanYu/chips-os`（发布收尾见任务 #9/#35）。
 
 ### B. 部分实现 / 与原文有偏差
 

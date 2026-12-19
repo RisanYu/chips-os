@@ -53,7 +53,7 @@ sgdisk -p /dev/nvme0n1                 # 应显示 EFI System
 ## 已发布的修复包
 
 `rev3-efi-boot-fix-20261218.zip`（3,889 B，sha256 `1ab7b620131f954cf714f38af49f8fc4ae05bf40b4fe55df0c893d72bdaf688a`）
-→ <https://github.com/RisanYu/openharmony-tnt-desktop/releases/tag/efi-boot-fix-20261218>
+→ <https://github.com/RisanYu/chips-os/releases/tag/efi-boot-fix-20261218>
 内含 `fix-esp-guid-live-usb.sh`、已补串口输出的 `GRUB.CFG`、README 与 SHA256SUMS。
 
 带 EFI 引导修复的完整镜像由 `scripts/efi/build-uefi-image-wsl.sh` 产出
@@ -61,7 +61,7 @@ sgdisk -p /dev/nvme0n1                 # 应显示 EFI System
 
 ## 带 EFI 引导的完整镜像（已发布）
 
-Release [`v0.3.1-revolution-iii-uefi`](https://github.com/RisanYu/openharmony-tnt-desktop/releases/tag/v0.3.1-revolution-iii-uefi)：
+Release [`v0.3.1-revolution-iii-uefi`](https://github.com/RisanYu/chips-os/releases/tag/v0.3.1-revolution-iii-uefi)：
 
 - `rev3-uefi-x86_64.img` = 8,589,934,592 B，sha256 `a2242e47348955c7fca5afe65d3945cb5e38b99fc30406ae6c0c43cf3e66390e`
 - 分卷 1800 MB × 4 + 1,040,187,392 B（`…img.part0` … `part4`），公开 digest 与本地 `SHA256SUMS.txt` **逐块核对一致**
