@@ -20623,7 +20623,36 @@ struct EntryView {
             // per-record windows could be raised/minimised but never moved
             .onTouch((event: TouchEvent) => {
               if (w.app === this.smApp) {
+                if (event.type === TouchType.Down) {
+                  hilog.info(0x0000, 'R3EDGE', 'sm win down x=' + Math.round(event.touches[0].x) +
+                    ' y=' + Math.round(event.touches[0].y) + ' w=' + Math.round(this.smWidth()));
+                }
                 this.handleSmWindowTouch(event);
+              }
+            })
+            // a laptop drags with a mouse/trackpad: touch events alone are not enough
+            .onMouse((event: MouseEvent) => {
+              if (w.app !== this.smApp) {
+                return;
+              }
+              const band = this.px(52);
+              if (event.action === MouseAction.Press && event.y >= 0 && event.y <= band) {
+                this.smTouchMode = 1;
+                this.smDragging = true;
+                this.smTouchWinX0 = this.smWinX;
+                this.smTouchWinY0 = this.smWinY;
+                this.smTouchSX = event.windowX;
+                this.smTouchSY = event.windowY;
+                hilog.info(0x0000, 'R3EDGE', 'sm mouse grab at ' + Math.round(event.y));
+              } else if (event.action === MouseAction.Move && this.smTouchMode === 1) {
+                this.smWinX = this.smClampX(this.smTouchWinX0 + (event.windowX - this.smTouchSX));
+                this.smWinY = this.smClampY(this.smTouchWinY0 + (event.windowY - this.smTouchSY));
+                this.syncFocusedWin();
+              } else if (event.action === MouseAction.Release && this.smTouchMode === 1) {
+                this.smTouchMode = 0;
+                this.smDragging = false;
+                this.snapZone = 0;
+                this.syncFocusedWin();
               }
             })
           }, (w: SmWin) => `win-${w.id}-${w.app}`)
