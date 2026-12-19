@@ -2493,6 +2493,11 @@ struct EntryView {
   }
 
   private smContacts(): SmContact[] {
+    // no invented people on a real device; the sample book stays in smContactsDemo()
+    return [];
+  }
+
+  private smContactsDemo(): SmContact[] {
     const all: SmContact[] = [
       { name: '陈静', phone: '138 0013 8000', mail: 'chenjing@example.com', section: 'C', tint: '#C79BD9' },
       { name: '李娜', phone: '139 1155 2200', mail: 'lina@example.com', section: 'L', tint: '#7BA7D9' },
@@ -9804,17 +9809,14 @@ struct EntryView {
         }
       }
       if (result.length > 0) {
-        // an app launched from the drawer but not pinned still needs a dock slot while it runs
-        for (const w of this.smWins) {
-          const runner = this.apps.find((a: DesktopApp) => this.smExtraKind(a) === w.app);
-          if (runner !== undefined && !result.some((r: DesktopApp) => r.key === runner.key)) {
-            result.push(runner);
+        // an app launched from the drawer but not pinned still needs a dock slot while it runs;
+        // reuse dockAppRunning so bundle-matched apps (settings, files) are covered too
+        for (const app of this.apps) {
+          if (result.length >= TNT_DOCK_COUNT + 6) {
+            break;
           }
-        }
-        if (this.smHostKey.length > 0 && !result.some((r: DesktopApp) => r.key === this.smHostKey)) {
-          const host = this.apps.find((a: DesktopApp) => a.key === this.smHostKey);
-          if (host !== undefined) {
-            result.push(host);
+          if (!result.some((r: DesktopApp) => r.key === app.key) && this.dockAppRunning(app, false)) {
+            result.push(app);
           }
         }
         return result;
@@ -20391,7 +20393,7 @@ struct EntryView {
             top: 10,
             bottom: this.px(TNT_DOCK_CELL_H + 16)
           })
-          .transition(r3SlideX(-28))
+          .transition(r3SlideX(28))
           .hitTestBehavior(HitTestMode.Default)
         }
         .width('100%')
