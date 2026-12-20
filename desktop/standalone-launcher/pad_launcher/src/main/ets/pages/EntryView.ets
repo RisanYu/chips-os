@@ -123,6 +123,7 @@ const DYNAMIC_WALLPAPERS: string[] = ['wp-33.jpg', 'wp-34.jpg', 'wp-43.jpg', 'wp
 const DYNAMIC_SLOTS_FILE: string = 'duo_dynamic_slots.json';
 const GLASS_BG: string = '#4DFFFFFF';
 const CONTROL_TILES: string[][] = [
+  ['wlan', 'WLAN'],
   ['airplane', '飞行模式'],
   ['net', '无线 TNT'],
   ['awake', '屏幕常亮'],
@@ -8932,7 +8933,31 @@ struct EntryView {
   @Builder
   private controlGlyph(key: string) {
     Shape() {
-      if (key === 'net') {
+      if (key === 'wlan') {
+        Path()
+          .commands('M3.5 8.5 A 10.5 10.5 0 0 1 20.5 8.5')
+          .stroke('#FFFFFF')
+          .strokeWidth(1.7)
+          .strokeLineCap(LineCapStyle.Round)
+          .fill(Color.Transparent)
+        Path()
+          .commands('M6.6 12.2 A 6 6 0 0 1 17.4 12.2')
+          .stroke('#FFFFFF')
+          .strokeWidth(1.7)
+          .strokeLineCap(LineCapStyle.Round)
+          .fill(Color.Transparent)
+        Path()
+          .commands('M9.7 15.6 A 2.8 2.8 0 0 1 14.3 15.6')
+          .stroke('#FFFFFF')
+          .strokeWidth(1.7)
+          .strokeLineCap(LineCapStyle.Round)
+          .fill(Color.Transparent)
+        Circle()
+          .width((2.4))
+          .height((2.4))
+          .fill('#FFFFFF')
+          .position({ x: (10.8), y: (17.4) })
+      } else if (key === 'net') {
         Path()
           .commands('M3.5 5.5 H20.5 V15.5 H3.5 Z M9 19 H15 M12 15.5 V19')
           .stroke('#FFFFFF')
@@ -9070,7 +9095,31 @@ struct EntryView {
   @Builder
   private controlGlyphShape(key: string, color: string) {
     Shape() {
-      if (key === 'net') {
+      if (key === 'wlan') {
+        Path()
+          .commands('M3.5 8.5 A 10.5 10.5 0 0 1 20.5 8.5')
+          .stroke(color)
+          .strokeWidth(1.7)
+          .strokeLineCap(LineCapStyle.Round)
+          .fill(Color.Transparent)
+        Path()
+          .commands('M6.6 12.2 A 6 6 0 0 1 17.4 12.2')
+          .stroke(color)
+          .strokeWidth(1.7)
+          .strokeLineCap(LineCapStyle.Round)
+          .fill(Color.Transparent)
+        Path()
+          .commands('M9.7 15.6 A 2.8 2.8 0 0 1 14.3 15.6')
+          .stroke(color)
+          .strokeWidth(1.7)
+          .strokeLineCap(LineCapStyle.Round)
+          .fill(Color.Transparent)
+        Circle()
+          .width((2.4))
+          .height((2.4))
+          .fill(color)
+          .position({ x: (10.8), y: (17.4) })
+      } else if (key === 'net') {
         Path()
           .commands('M3.5 5.5 H20.5 V15.5 H3.5 Z M9 19 H15 M12 15.5 V19')
           .stroke(color)
