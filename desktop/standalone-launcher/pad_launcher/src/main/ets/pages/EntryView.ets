@@ -7,6 +7,7 @@ import preferences from '@ohos.data.preferences';
 import http from '@ohos.net.http';
 import media from '@ohos.multimedia.media';
 import fs from '@ohos.file.fs';
+import geoLocationManager from '@ohos.geolocation';
 import util from '@ohos.util';
 import hilog from '@ohos.hilog';
 import abilityAccessCtrl from '@ohos.abilityAccessCtrl';
@@ -875,6 +876,9 @@ struct EntryView {
   @State overviewOpen: boolean = false;
   @State powerOpen: boolean = false;
   @State wxCityIndex: number = 0;
+  @State wxAutoOn: boolean = false;
+  @State wxAutoLat: number = 0;
+  @State wxAutoLon: number = 0;
   @State wxLoading: boolean = false;
   @State wxError: string = '';
   @State wxTemp: string = '--';
@@ -2376,6 +2380,7 @@ struct EntryView {
         this.wxCityIndex = saved;
       }
       if (!this.wxLoading && (this.wxTemp === '--' || Date.now() - this.wxLoadedAt > 30 * 60 * 1000)) {
+        this.locateForWeather();
         void this.loadWeather();
       }
     } else if (kind === 'recorder') {
@@ -15316,15 +15321,45 @@ struct EntryView {
     return '未知';
   }
 
-  private async loadWeather(): Promise<void> {
-    const city = WX_CITIES[this.wxCityIndex];
-    if (city === undefined) {
+  private locateForWeather(): void {
+    if (this.wxAutoOn || this.destroyed) {
       return;
     }
+    try {
+      const req: geoLocationManager.LocationRequest = {
+        priority: geoLocationManager.LocationRequestPriority.FIRST_FIX,
+        scenario: geoLocationManager.LocationRequestScenario.UNSET,
+        timeInterval: 1,
+        distanceInterval: 1
+      };
+      geoLocationManager.getCurrentLocation(req).then((loc: geoLocationManager.Location) => {
+        if (!this.destroyed && loc && loc.latitude && loc.longitude) {
+          this.wxAutoLat = loc.latitude;
+          this.wxAutoLon = loc.longitude;
+          this.wxAutoOn = true;
+          hilog.info(0x0000, 'R3WX', 'located ' + loc.latitude.toFixed(3) + ',' + loc.longitude.toFixed(3));
+          void this.loadWeather();
+        }
+      }).catch(() => {
+        hilog.warn(0x0000, 'R3WX', 'locate denied/unavailable, using city list');
+      });
+    } catch (e) {
+      hilog.warn(0x0000, 'R3WX', 'geolocation API unavailable, using city list');
+    }
+  }
+
+  private async loadWeather(): Promise<void> {
+    const city = WX_CITIES[this.wxCityIndex];
+    if (city === undefined && !this.wxAutoOn) {
+      return;
+    }
+    // prefer the device's own position; the hand-picked city list is only a fallback
+    const lat = this.wxAutoOn ? this.wxAutoLat : city.lat;
+    const lon = this.wxAutoOn ? this.wxAutoLon : city.lon;
     const stamp = ++this.wxStamp;
     this.wxLoading = true;
     this.wxError = '';
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}` +
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}` +
       '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m' +
       '&hourly=temperature_2m,weather_code&daily=weather_code,temperature_2m_max,temperature_2m_min' +
       '&timezone=auto&forecast_days=6';
