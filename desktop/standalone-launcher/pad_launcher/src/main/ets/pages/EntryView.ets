@@ -841,6 +841,29 @@ struct EntryView {
   @State pins: string[] = [];
   @State tasks: DesktopTask[] = [];
   @State runningKeys: string[] = [];
+  @State openAppKeys: string[] = [];
+  @State themeIcons: Record<string, string> = {};
+
+  private loadThemeIcons(): void {
+    // chips-os theme pack: /data/chips-os/appicons/<bundleName>.png
+    const dir = '/data/chips-os/appicons';
+    try {
+      if (!fs.accessSync(dir)) {
+        return;
+      }
+      const names = fs.listFileSync(dir);
+      const map: Record<string, string> = {};
+      for (const n of names) {
+        if (n.endsWith('.png')) {
+          map[n.slice(0, -4).toLowerCase()] = 'file://' + dir + '/' + n;
+        }
+      }
+      this.themeIcons = map;
+      hilog.info(0x0000, 'R3ICON', 'theme icons loaded ' + Object.keys(map).length);
+    } catch (e) {
+      hilog.warn(0x0000, 'R3ICON', 'theme icons unavailable');
+    }
+  }
   @State smHostKey: string = '';
   private missionApiDown: boolean = false;
   private launchedKeys: string[] = [];
@@ -1966,6 +1989,7 @@ struct EntryView {
       }
       this.ensureDefaultApps(merged);
       this.apps = merged.filter((a: DesktopApp) => a.bundleName !== 'com.ohos.smartperf');
+      this.loadThemeIcons();
       this.pruneDockDefaults();
       hilog.info(0x0000, 'DuoDesktop', 'EntryView apps=%{public}d width=%{public}d height=%{public}d cols=%{public}s',
         this.apps.length, this.screenWidth, this.screenHeight, this.appColumnsTemplate());
@@ -3520,6 +3544,11 @@ struct EntryView {
       }
     }
     this.launchedUntil[key] = Date.now() + 8000;
+    // remember it as open until it is actually closed: the 8s grace window alone made
+    // launched apps vanish from the dock and lose their running dot after a few seconds
+    if (this.openAppKeys.indexOf(key) < 0) {
+      this.openAppKeys = this.openAppKeys.concat([key]);
+    }
     if (this.runningKeys.indexOf(key) < 0) {
       const next = this.runningKeys.slice();
       next.push(key);
@@ -3540,8 +3569,24 @@ struct EntryView {
       }
     }
     const next = keys.slice().sort().join('|');
-    if (next !== this.runningKeys.slice().sort().join('|')) {
+    if (alive === undefined) {
+      // no reliable process query: trust what we launched and never closed
+      for (const key of this.openAppKeys) {
+        if (keys.indexOf(key) < 0) {
+          keys.push(key);
+        }
+      }
+    }
+    const merged = keys.slice().sort().join('|');
+    if (merged !== this.runningKeys.slice().sort().join('|')) {
       this.runningKeys = keys;
+    }
+    if (alive !== undefined) {
+      const still = this.openAppKeys.filter((k: string) =>
+        alive.indexOf(k) >= 0 || (this.launchedUntil[k] !== undefined && this.launchedUntil[k] > now));
+      if (still.length !== this.openAppKeys.length) {
+        this.openAppKeys = still;
+      }
     }
   }
 
@@ -8080,6 +8125,14 @@ struct EntryView {
         .objectFit(ImageFit.Contain)
         .interpolation(ImageInterpolation.High)
         .draggable(false)
+    } else if ((((item.bundleName || "").length) > 0 &&
+        this.themeIcons[((item.bundleName || "").toLowerCase())] !== undefined)) {
+      Image(this.themeIcons[((item.bundleName || "").toLowerCase())])
+        .width(size)
+        .height(size)
+        .objectFit(ImageFit.Contain)
+        .interpolation(ImageInterpolation.High)
+        .draggable(false)
     } else if (this.icons[item.key] !== undefined && this.icons[item.key].length > 0) {
       Image(this.icons[item.key])
         .width(size)
@@ -9325,11 +9378,13 @@ struct EntryView {
     }
     .width(this.px(64))
     .onClick(() => {
+      hilog.info(0x0000, 'R3CPANEL', 'tile tap ' + key + ' value=' + (this.toggleValue(key) ? 1 : 0));
       if (key === 'dark') {
         this.toggleDark();
       } else {
         this.toggleControl(key);
       }
+      hilog.info(0x0000, 'R3CPANEL', 'tile after ' + key + ' value=' + (this.toggleValue(key) ? 1 : 0));
     })
   }
 
@@ -14406,10 +14461,27 @@ struct EntryView {
             .height(this.px(56))
             .borderRadius(this.px(28))
             .backgroundColor(MU_ACCENT)
-          Text(this.muPlaying ? '❚❚' : '▶')
-            .fontSize(this.px(19))
-            .fontColor('#FFFFFF')
-            .fontFamily(TNT_FONT_FAMILY)
+          if (this.muPlaying) {
+            Row({ space: this.px(4) }) {
+              Column()
+                .width(this.px(4))
+                .height(this.px(18))
+                .borderRadius(this.px(2))
+                .backgroundColor('#FFFFFF')
+              Column()
+                .width(this.px(4))
+                .height(this.px(18))
+                .borderRadius(this.px(2))
+                .backgroundColor('#FFFFFF')
+            }
+            .justifyContent(FlexAlign.Center)
+          } else {
+            Polygon()
+              .width(this.px(16))
+              .height(this.px(18))
+              .points([[0, 0], [16, 9], [0, 18]])
+              .fill('#FFFFFF')
+          }
         }
         .width(this.px(56))
         .height(this.px(56))
@@ -20544,8 +20616,10 @@ struct EntryView {
         }
         .width('100%')
         .height('100%')
+        // aiPanelMounted stays true after closing (for the fade), which left its full-screen
+        // scrim on top of the control panel and swallowed every tap — disable hit-testing when closed
+        .hitTestBehavior(this.aiOpen ? HitTestMode.Default : HitTestMode.None)
       }
-
       if (this.oneStepOpen) {
         Stack({ alignContent: Alignment.TopEnd }) {
           Column() {
