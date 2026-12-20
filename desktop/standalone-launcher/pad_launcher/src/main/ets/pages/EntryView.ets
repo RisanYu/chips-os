@@ -123,12 +123,11 @@ const DYNAMIC_WALLPAPERS: string[] = ['wp-33.jpg', 'wp-34.jpg', 'wp-43.jpg', 'wp
 const DYNAMIC_SLOTS_FILE: string = 'duo_dynamic_slots.json';
 const GLASS_BG: string = '#4DFFFFFF';
 const CONTROL_TILES: string[][] = [
-  ['wlan', 'WLAN'],
   ['airplane', '飞行模式'],
   ['net', '无线 TNT'],
   ['awake', '屏幕常亮'],
   ['eye', '夜间护眼'],
-  ['blue', '蓝光过滤'],
+  ['wlan', 'WLAN'],
   ['vpn', 'VPN'],
   ['hotspot', '个人热点'],
   ['bt', '蓝牙'],
