@@ -20608,6 +20608,9 @@ struct EntryView {
             top: 10,
             bottom: this.px(TNT_DOCK_CELL_H + 16)
           })
+          // a translate enter-transition left the hit box at the pre-animation position,
+          // so every tap missed; fade in instead (no positional offset)
+          .transition(TransitionEffect.OPACITY.animation({ duration: 180, curve: Curve.EaseOut }))
           .hitTestBehavior(HitTestMode.Default)
         }
         .width('100%')
