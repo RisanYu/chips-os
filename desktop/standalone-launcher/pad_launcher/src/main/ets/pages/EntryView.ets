@@ -16345,7 +16345,7 @@ struct EntryView {
           .height(this.px(64))
           .objectFit(ImageFit.Contain)
           .margin({ top: this.px(34) })
-        Text('Smartisan 浏览器')
+        Text('浏览器 · 尚未接入网页引擎')
           .fontSize(this.px(13))
           .fontColor('#666666')
           .fontFamily(TNT_FONT_FAMILY)
@@ -16362,13 +16362,13 @@ struct EntryView {
             .height(this.px(40))
             .layoutWeight(1)
             .onChange((value: string) => { this.brQuery = value; })
-            .onSubmit(() => this.notify('示例环境未接入网络'))
+            .onSubmit(() => this.notify('浏览器尚未接入网页引擎，无法打开网页'))
           Text('搜索')
             .fontSize(this.px(11))
             .fontColor(SM_ACCENT)
             .fontFamily(TNT_FONT_FAMILY)
             .padding({ left: this.px(8), right: this.px(14) })
-            .onClick(() => this.notify('示例环境未接入网络'))
+            .onClick(() => this.notify('浏览器尚未接入网页引擎，无法打开网页'))
         }
         .width('100%')
         .height(this.px(40))
@@ -16405,7 +16405,7 @@ struct EntryView {
               }
               .width('100%')
               .padding({ top: this.px(10), bottom: this.px(10) })
-              .onClick(() => this.notify('示例环境未接入网络'))
+              .onClick(() => this.notify('浏览器尚未接入网页引擎，无法打开网页'))
             }
           }, (tile: string[]) => `${tile[1]}`)
         }
@@ -20608,7 +20608,6 @@ struct EntryView {
             top: 10,
             bottom: this.px(TNT_DOCK_CELL_H + 16)
           })
-          .transition(r3SlideX(28))
           .hitTestBehavior(HitTestMode.Default)
         }
         .width('100%')
