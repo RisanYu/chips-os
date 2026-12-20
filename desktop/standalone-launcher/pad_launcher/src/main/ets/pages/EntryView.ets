@@ -1675,10 +1675,10 @@ struct EntryView {
       this.clkMin = min;
       if (this.smApp === 'clock') {
         // snap + recoil; the minute hand steps once a minute with a slower settle
-        animateTo({ duration: 170, curve: curves.springMotion(0.30, 0.52) }, () => {
+        animateTo({ duration: 170, curve: curves.springMotion(0.30, 1.0) }, () => {
           this.secAngleCont += dSec * 6;
         });
-        animateTo({ duration: 320, curve: curves.springMotion(0.40, 0.62) }, () => {
+        animateTo({ duration: 320, curve: curves.springMotion(0.40, 1.0) }, () => {
           this.minAngleCont += dMin * 6;
         });
       } else {
