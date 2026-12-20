@@ -844,6 +844,7 @@ struct EntryView {
   @State runningKeys: string[] = [];
   @State openAppKeys: string[] = [];
   @State mediaSongs: SmSong[] = [];
+  @State dragTick: number = 0;
   @State themeIcons: Record<string, string> = {};
 
   private loadThemeIcons(): void {
@@ -4765,12 +4766,15 @@ struct EntryView {
       }
       this.syncFocusedWin();
       hilog.info(0x0000, 'R3DRAG', 'move mode=' + this.smTouchMode + ' wx=' + Math.round(touch.windowX) +
-        ' smWinX=' + Math.round(this.smWinX) + ' recX=' + Math.round((this.winById(this.smFocusId) || { x: -1 }).x));
+        ' smWinX=' + Math.round(this.smWinX) + ' recX=' + Math.round((this.winById(this.smFocusId) || { x: -1 }).x) +
+        ' focusId=' + this.smFocusId + ' topId=' + (this.winOrder().length > 0 ? this.smWins[this.winOrder()[0]].id : -1) +
+        ' topX=' + (this.winOrder().length > 0 ? Math.round(this.smWins[this.winOrder()[0]].x) : -1) +
+        ' count=' + this.smWins.length);
       return;
     }
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
       if (event.type === TouchType.Up) {
-        // AB-TEST: snap disabled to isolate drag render
+        this.applySmSnap();
       } else {
         this.snapZone = 0;
       }
@@ -20407,7 +20411,7 @@ struct EntryView {
   private winOrder(): number[] {
     const idx: number[] = [];
     for (let i = 0; i < this.smWins.length; i++) {
-      if (!this.smWins[i].min) {
+      if (!this.smWins[i].min && this.smWins[i].id !== this.smFocusId) {
         idx.push(i);
       }
     }
@@ -20902,6 +20906,42 @@ struct EntryView {
         Stack({ alignContent: Alignment.Center }) {
           // Every open window is its own record: app never changes for a record, so the
           // content dispatch stays correct (a shared builder driven by smApp would go stale).
+          if (this.smApp !== 'none') {
+            Column() {
+              this.smWindowContent(this.smApp, this.smWidth(), this.smHeight(), this.smMax)
+            }
+            .offset({ x: this.smWinX, y: this.smWinY })
+            .shadow({
+              radius: this.px(30),
+              color: '#59000000',
+              offsetX: 0,
+              offsetY: this.px(20)
+            })
+            .hitTestBehavior(HitTestMode.Default)
+            .onTouch((event: TouchEvent) => {
+              this.handleSmWindowTouch(event);
+            })
+            .onMouse((event: MouseEvent) => {
+              const band = this.px(52);
+              if (event.action === MouseAction.Press && event.y >= 0 && event.y <= band) {
+                this.smTouchMode = 1;
+                this.smDragging = true;
+                this.smTouchWinX0 = this.smWinX;
+                this.smTouchWinY0 = this.smWinY;
+                this.smTouchSX = event.windowX;
+                this.smTouchSY = event.windowY;
+              } else if (event.action === MouseAction.Move && this.smTouchMode === 1) {
+                this.smWinX = this.smClampX(this.smTouchWinX0 + (event.windowX - this.smTouchSX));
+                this.smWinY = this.smClampY(this.smTouchWinY0 + (event.windowY - this.smTouchSY));
+                this.syncFocusedWin();
+              } else if (event.action === MouseAction.Release && this.smTouchMode === 1) {
+                this.smTouchMode = 0;
+                this.smDragging = false;
+                this.snapZone = 0;
+                this.syncFocusedWin();
+              }
+            })
+          }
           if (this.winOrder().length > 0) { this.winSlot(0) }
           if (this.winOrder().length > 1) { this.winSlot(1) }
           if (this.winOrder().length > 2) { this.winSlot(2) }
