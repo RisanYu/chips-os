@@ -4710,9 +4710,11 @@ struct EntryView {
     if (event.type === TouchType.Down) {
       this.smTouchMode = 0;
       this.snapZone = 0;
-      // touch.x/y are already relative to this node; windowX/windowY are only stable for deltas
-      const localX = touch.x;
-      const localY = touch.y;
+      // windowX/windowY are ability-window space; subtract the window origin to get node space
+      const left = (this.screenWidth - winW) / 2 + this.smWinX;
+      const top = (this.screenHeight - winH) / 2 + this.smWinY;
+      const localX = touch.windowX - left;
+      const localY = touch.windowY - top;
       if (localX >= 0 && localX <= winW && localY >= 0 && localY <= this.px(52)) {
         this.smTouchMode = 1;
         this.smDragging = true;
