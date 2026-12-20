@@ -842,6 +842,7 @@ struct EntryView {
   @State tasks: DesktopTask[] = [];
   @State runningKeys: string[] = [];
   @State openAppKeys: string[] = [];
+  @State mediaSongs: SmSong[] = [];
   @State themeIcons: Record<string, string> = {};
 
   private loadThemeIcons(): void {
@@ -14065,14 +14066,49 @@ struct EntryView {
   }
 
   private smSongs(): SmSong[] {
-    return [
-      { title: '晴天', artist: '周杰伦', album: '叶惠美', duration: '04:29' },
-      { title: '平凡之路', artist: '朴树', album: '猎户星座', duration: '05:02' },
-      { title: '夜空中最亮的星', artist: '逃跑计划', album: '世界', duration: '04:12' },
-      { title: '董小姐', artist: '宋冬野', album: '安和桥北', duration: '04:42' },
-      { title: '南山南', artist: '马頔', album: '孤岛', duration: '04:55' },
-      { title: '春风十里', artist: '鹿先森乐队', album: '春风十里', duration: '04:26' }
-    ];
+    // read what is actually on the device instead of shipping a fabricated playlist
+    if (this.mediaSongs.length > 0) {
+      return this.mediaSongs;
+    }
+    const dirs: string[] = ['/storage/media/100/local/files/Audio', '/storage/UserFile/Audio',
+      '/data/storage/el2/base/haps/entry/files/audio'];
+    const found: SmSong[] = [];
+    for (const dir of dirs) {
+      try {
+        if (!fs.accessSync(dir)) {
+          continue;
+        }
+        for (const n of fs.listFileSync(dir)) {
+          const low = n.toLowerCase();
+          if (!low.endsWith('.mp3') && !low.endsWith('.m4a') && !low.endsWith('.flac') &&
+            !low.endsWith('.wav') && !low.endsWith('.aac')) {
+            continue;
+          }
+          const stem = n.replace(/\.[^.]+$/, '');
+          const bits = stem.split('-');
+          found.push({
+            title: (bits.length > 1 ? bits[bits.length - 1] : stem).trim(),
+            artist: bits.length > 1 ? bits[0].trim() : '本地音频',
+            album: dir, duration: '--:--'
+          });
+          if (found.length >= 200) {
+            break;
+          }
+        }
+      } catch (e) {
+        hilog.warn(0x0000, 'R3MUSIC', 'audio scan failed ' + dir);
+      }
+      if (found.length > 0) {
+        break;
+      }
+    }
+    this.mediaSongs = found;
+    return found;
+  }
+
+  private muCount(): number {
+    const n = this.smSongs().length;
+    return n > 0 ? n : 1;
   }
 
   private muTint(index: number): string {
@@ -14169,6 +14205,19 @@ struct EntryView {
         ForEach(this.smSongs(), (song: SmSong, index: number) => {
           this.smMusicSongRow(song, index, index === this.smSongs().length - 1)
         }, (song: SmSong) => `${song.title}`)
+        if (this.smSongs().length === 0) {
+          Column({ space: this.px(8) }) {
+            Text('本机没有音乐')
+              .fontSize(this.px(14))
+              .fontColor(SM_SUB)
+            Text('把音频放进设备的 Audio 目录后重新打开即可。')
+              .fontSize(this.px(11))
+              .fontColor('#8C8C8C')
+          }
+          .width('100%')
+          .padding({ top: this.px(46), bottom: this.px(46) })
+          .alignItems(HorizontalAlign.Center)
+        }
       }
       .width('100%')
       .backgroundColor(SM_CARD)
@@ -14369,7 +14418,7 @@ struct EntryView {
         .height(this.px(34))
         .textAlign(TextAlign.Center)
         .onClick(() => {
-          this.muSong = (this.muSong + 1) % this.smSongs().length;
+          this.muSong = (this.muSong + 1) % this.muCount();
           this.muProgress = 0;
           this.muPlaying = true;
         })
@@ -14452,7 +14501,7 @@ struct EntryView {
           .height(this.px(44))
           .textAlign(TextAlign.Center)
           .onClick(() => {
-            this.muSong = (this.muSong + this.smSongs().length - 1) % this.smSongs().length;
+            this.muSong = (this.muSong + this.smSongs().length - 1) % this.muCount();
             this.muProgress = 0;
           })
         Stack({ alignContent: Alignment.Center }) {
@@ -14494,7 +14543,7 @@ struct EntryView {
           .height(this.px(44))
           .textAlign(TextAlign.Center)
           .onClick(() => {
-            this.muSong = (this.muSong + 1) % this.smSongs().length;
+            this.muSong = (this.muSong + 1) % this.muCount();
             this.muProgress = 0;
             this.muPlaying = true;
           })
