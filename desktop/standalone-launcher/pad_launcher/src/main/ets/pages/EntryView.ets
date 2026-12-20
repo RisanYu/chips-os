@@ -20481,6 +20481,9 @@ struct EntryView {
         }
         .width('100%')
         .height('100%')
+        // the multi-window layer is declared later in the root Stack, so with any window open it
+        // sat on top of the control panel and swallowed every tap; keep the panel above it
+        .zIndex(8)
       }
 
       if (this.bangOpen) {
