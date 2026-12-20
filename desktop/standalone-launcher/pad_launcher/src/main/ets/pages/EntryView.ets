@@ -1297,6 +1297,16 @@ struct EntryView {
   }
 
   // write the live focused geometry back into its record so each window keeps its own place
+  private winOffsetX(id: number): number {
+    const w = this.smWins.find((v: SmWin) => v.id === id);
+    return w === undefined ? 0 : w.x;
+  }
+
+  private winOffsetY(id: number): number {
+    const w = this.smWins.find((v: SmWin) => v.id === id);
+    return w === undefined ? 0 : w.y;
+  }
+
   private syncFocusedWin(): void {
     const w = this.winById(this.smFocusId);
     if (w === undefined) {
@@ -4710,11 +4720,9 @@ struct EntryView {
     if (event.type === TouchType.Down) {
       this.smTouchMode = 0;
       this.snapZone = 0;
-      // windowX/windowY are ability-window space; subtract the window origin to get node space
-      const left = (this.screenWidth - winW) / 2 + this.smWinX;
-      const top = (this.screenHeight - winH) / 2 + this.smWinY;
-      const localX = touch.windowX - left;
-      const localY = touch.windowY - top;
+      // hilog proved touch.x/y are already node-space (x=276 for a tap at wx=960 on a window at 686)
+      const localX = touch.x;
+      const localY = touch.y;
       if (localX >= 0 && localX <= winW && localY >= 0 && localY <= this.px(52)) {
         this.smTouchMode = 1;
         this.smDragging = true;
@@ -4730,6 +4738,8 @@ struct EntryView {
       }
       this.smTouchSX = touch.windowX;
       this.smTouchSY = touch.windowY;
+      hilog.info(0x0000, 'R3DRAG', 'down x=' + Math.round(touch.x) + ' y=' + Math.round(touch.y) +
+        ' lx=' + Math.round(localX) + ' ly=' + Math.round(localY) + ' mode=' + this.smTouchMode);
       if (this.smTouchMode !== 0) {
         hilog.info(0x0000, 'R3EDGE', 'sm drag mode=' + this.smTouchMode +
           ' local=' + Math.round(localX) + ',' + Math.round(localY));
@@ -4754,11 +4764,13 @@ struct EntryView {
         this.smWinY = this.smClampY(this.smTouchWinY0 + (h - this.smTouchH0) / 2);
       }
       this.syncFocusedWin();
+      hilog.info(0x0000, 'R3DRAG', 'move mode=' + this.smTouchMode + ' wx=' + Math.round(touch.windowX) +
+        ' smWinX=' + Math.round(this.smWinX) + ' recX=' + Math.round((this.winById(this.smFocusId) || { x: -1 }).x));
       return;
     }
     if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
       if (event.type === TouchType.Up) {
-        this.applySmSnap();
+        // AB-TEST: snap disabled to isolate drag render
       } else {
         this.snapZone = 0;
       }
@@ -20388,6 +20400,81 @@ struct EntryView {
     .shadow({ radius: 28, color: '#66000000', offsetX: -8, offsetY: 0 })
   }
 
+  private winAt(i: number): SmWin {
+    return this.smWins[this.winOrder()[i]];
+  }
+
+  private winOrder(): number[] {
+    const idx: number[] = [];
+    for (let i = 0; i < this.smWins.length; i++) {
+      if (!this.smWins[i].min) {
+        idx.push(i);
+      }
+    }
+    idx.sort((a: number, b: number) => this.smWins[b].z - this.smWins[a].z);
+    return idx;
+  }
+
+  @Builder
+  private winSlot(i: number) {
+    if (i < this.winOrder().length) {
+
+            Column() {
+              this.smWindowContent(this.winAt(i).app, this.winWidth(this.winAt(i)), this.winHeight(this.winAt(i)), this.winAt(i).max)
+            }
+            .offset({ x: this.winOffsetX(this.winAt(i).id), y: this.winOffsetY(this.winAt(i).id) })
+            .shadow({
+              radius: this.px(this.winAt(i).app === this.smApp ? 30 : 16),
+              color: this.winAt(i).app === this.smApp ? '#59000000' : '#33000000',
+              offsetX: 0,
+              offsetY: this.px(this.winAt(i).app === this.smApp ? 20 : 10)
+            })
+            .hitTestBehavior(HitTestMode.Default)
+            .onClick(() => {
+              if (this.winAt(i).app !== this.smApp) {
+                this.raiseWin(this.winAt(i).app);
+              }
+            })
+            // the drag handler lived on the old single-window container; without this the
+            // per-record windows could be raised/minimised but never moved
+            .onTouch((event: TouchEvent) => {
+              if (this.winAt(i).app === this.smApp) {
+                if (event.type === TouchType.Down) {
+                  hilog.info(0x0000, 'R3EDGE', 'sm win down x=' + Math.round(event.touches[0].x) +
+                    ' y=' + Math.round(event.touches[0].y) + ' w=' + Math.round(this.smWidth()));
+                }
+                this.handleSmWindowTouch(event);
+              }
+            })
+            // a laptop drags with a mouse/trackpad: touch events alone are not enough
+            .onMouse((event: MouseEvent) => {
+              if (this.winAt(i).app !== this.smApp) {
+                return;
+              }
+              const band = this.px(52);
+              if (event.action === MouseAction.Press && event.y >= 0 && event.y <= band) {
+                this.smTouchMode = 1;
+                this.smDragging = true;
+                this.smTouchWinX0 = this.smWinX;
+                this.smTouchWinY0 = this.smWinY;
+                this.smTouchSX = event.windowX;
+                this.smTouchSY = event.windowY;
+                hilog.info(0x0000, 'R3EDGE', 'sm mouse grab at ' + Math.round(event.y));
+              } else if (event.action === MouseAction.Move && this.smTouchMode === 1) {
+                this.smWinX = this.smClampX(this.smTouchWinX0 + (event.windowX - this.smTouchSX));
+                this.smWinY = this.smClampY(this.smTouchWinY0 + (event.windowY - this.smTouchSY));
+                this.syncFocusedWin();
+              } else if (event.action === MouseAction.Release && this.smTouchMode === 1) {
+                this.smTouchMode = 0;
+                this.smDragging = false;
+                this.snapZone = 0;
+                this.syncFocusedWin();
+              }
+            })
+
+    }
+  }
+
   build() {
     Stack() {
       if (this.wallpaperPrev.length > 0) {
@@ -20815,60 +20902,12 @@ struct EntryView {
         Stack({ alignContent: Alignment.Center }) {
           // Every open window is its own record: app never changes for a record, so the
           // content dispatch stays correct (a shared builder driven by smApp would go stale).
-          ForEach(this.visibleWins(), (w: SmWin) => {
-            Column() {
-              this.smWindowContent(w.app, this.winWidth(w), this.winHeight(w), w.max)
-            }
-            .offset({ x: w.x, y: w.y })
-            .shadow({
-              radius: this.px(w.app === this.smApp ? 30 : 16),
-              color: w.app === this.smApp ? '#59000000' : '#33000000',
-              offsetX: 0,
-              offsetY: this.px(w.app === this.smApp ? 20 : 10)
-            })
-            .hitTestBehavior(HitTestMode.Default)
-            .onClick(() => {
-              if (w.app !== this.smApp) {
-                this.raiseWin(w.app);
-              }
-            })
-            // the drag handler lived on the old single-window container; without this the
-            // per-record windows could be raised/minimised but never moved
-            .onTouch((event: TouchEvent) => {
-              if (w.app === this.smApp) {
-                if (event.type === TouchType.Down) {
-                  hilog.info(0x0000, 'R3EDGE', 'sm win down x=' + Math.round(event.touches[0].x) +
-                    ' y=' + Math.round(event.touches[0].y) + ' w=' + Math.round(this.smWidth()));
-                }
-                this.handleSmWindowTouch(event);
-              }
-            })
-            // a laptop drags with a mouse/trackpad: touch events alone are not enough
-            .onMouse((event: MouseEvent) => {
-              if (w.app !== this.smApp) {
-                return;
-              }
-              const band = this.px(52);
-              if (event.action === MouseAction.Press && event.y >= 0 && event.y <= band) {
-                this.smTouchMode = 1;
-                this.smDragging = true;
-                this.smTouchWinX0 = this.smWinX;
-                this.smTouchWinY0 = this.smWinY;
-                this.smTouchSX = event.windowX;
-                this.smTouchSY = event.windowY;
-                hilog.info(0x0000, 'R3EDGE', 'sm mouse grab at ' + Math.round(event.y));
-              } else if (event.action === MouseAction.Move && this.smTouchMode === 1) {
-                this.smWinX = this.smClampX(this.smTouchWinX0 + (event.windowX - this.smTouchSX));
-                this.smWinY = this.smClampY(this.smTouchWinY0 + (event.windowY - this.smTouchSY));
-                this.syncFocusedWin();
-              } else if (event.action === MouseAction.Release && this.smTouchMode === 1) {
-                this.smTouchMode = 0;
-                this.smDragging = false;
-                this.snapZone = 0;
-                this.syncFocusedWin();
-              }
-            })
-          }, (w: SmWin) => `win-${w.id}-${w.app}`)
+          if (this.winOrder().length > 0) { this.winSlot(0) }
+          if (this.winOrder().length > 1) { this.winSlot(1) }
+          if (this.winOrder().length > 2) { this.winSlot(2) }
+          if (this.winOrder().length > 3) { this.winSlot(3) }
+          if (this.winOrder().length > 4) { this.winSlot(4) }
+          if (this.winOrder().length > 5) { this.winSlot(5) }
           if (this.sceneSplit.length > 0) {
             Column() {
               this.sceneCompanion()
